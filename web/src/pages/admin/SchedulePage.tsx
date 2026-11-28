@@ -9,7 +9,7 @@ import {
   DAY_NAMES,
   dayBounds,
   IDLE_MINUTES,
-  ACTION_MODES,
+  describeAction,
   KELVIN,
   MAX_ACTIONS,
   NEW_ACTION,
@@ -74,8 +74,7 @@ function newPeriod(periods: SchedulePeriod[]): SchedulePeriod {
 export function SchedulePage() {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: SCHEDULE, queryFn: api.lightSchedule });
-  // Connected to Home Assistant: an on time's off can set its lights and switches too.
-  // The lights an on time's off can set (see ScheduleAction): the devices, and Home Assistant's when connected.
+  // The lights an on time's off can set (see ScheduleAction): the devices, and the Home Assistant lights added to the site.
   const { data: haView } = useHomeAssistant();
   const { data: overview } = useOverview();
   const targets = useMemo(() => actionTargets(overview?.devices ?? [], haView?.url && haView.hasToken ? haView : undefined), [overview?.devices, haView]);
@@ -375,27 +374,28 @@ function PeriodRow({
 }
 
 /** A light an action can set (see ScheduleAction): its id, name and group, and what it can do. */
-type Target = { id: string; name: string; group: string; modes: ActionMode[]; dimmable: boolean; entity?: HaEntity; wled?: boolean };
+type Target = { id: string; name: string; group: string; modes: ActionMode[]; dimmable: boolean; entity?: HaEntity };
 
 const MODE_NAMES: Record<ActionMode, string> = { off: 'Off', on: 'On', white: 'White', color: 'Color' };
 
 /**
- * Every light an action can set: the WLED devices, and with Home Assistant connected its lights
- * the site switches, its other lights and its switches (not a controller's plug: it goes with
- * its device). What each can do follows what it takes: a WLED device or a color light a white
+ * The lights an action can set: the lights the site switches, the WLED devices and the Home
+ * Assistant lights and switches added to it (Devices → Home Assistant), not every one Home
+ * Assistant has, and not a disabled one (the site leaves it alone) or a controller's plug (it goes
+ * with its device). What each can do follows what it takes: a WLED device or a color light a white
  * or a color; a white light a white; a dimmer or a switch on.
  */
 function actionTargets(devices: DeviceWithStatus[], ha: HaView | undefined): Target[] {
-  const out: Target[] = devices.filter((d) => d.enabled).map((d) => ({ id: d.id, name: d.name, group: 'WLED devices', modes: ['off', 'white', 'color'], dimmable: true, wled: true }));
+  const out: Target[] = devices.filter((d) => d.enabled).map((d) => ({ id: d.id, name: d.name, group: 'WLED devices', modes: ['off', 'white', 'color'], dimmable: true }));
   if (!ha) return out;
   const plugs = new Set(Object.values(ha.plugs));
-  const site = new Set(ha.lights.filter((id) => !ha.disabled.includes(id)));
-  for (const e of ha.entities) {
-    if (plugs.has(e.id)) continue;
-    const light = e.id.startsWith('light.');
+  const byId = new Map(ha.entities.map((e) => [e.id, e]));
+  for (const id of ha.lights) {
+    const e = byId.get(id);
+    if (!e || plugs.has(id) || ha.disabled.includes(id)) continue;
+    const light = id.startsWith('light.');
     const modes: ActionMode[] = !light ? ['off', 'on'] : e.color ? ['off', 'white', 'color'] : e.temp ? ['off', 'white'] : ['off', 'on'];
-    const group = site.has(e.id) ? 'Home Assistant lights the site switches' : light ? 'Other Home Assistant lights' : 'Home Assistant switches';
-    out.push({ id: haId(e.id), name: e.name, group, modes, dimmable: light && e.dimmable, entity: e });
+    out.push({ id: haId(id), name: e.name, group: 'Home Assistant', modes, dimmable: light && e.dimmable, entity: e });
   }
   return out;
 }
@@ -403,21 +403,24 @@ function actionTargets(devices: DeviceWithStatus[], ha: HaView | undefined): Tar
 /**
  * At an on time's off, every light goes off with the rest; here, lights that do something else
  * instead (see ScheduleAction): a WLED device or a Home Assistant light in a color or a white
- * at a brightness, a switch on, or any other light or switch in Home Assistant set too, so the
- * night needs no automation of its own. The same choices for every kind of light.
+ * at a brightness, or a switch on, so the night needs no automation of its own. Every light the
+ * site switches is listed, with the same choices for each kind: Off (with the rest) or what it
+ * does instead. Folded to a line saying what is set until opened.
  */
 function OffActions({ targets, name, actions, onChange }: { targets: Target[]; name: string; actions: ScheduleAction[]; onChange: (a: ScheduleAction[]) => void }) {
+  const [open, setOpen] = useState(false);
   const byId = new Map(targets.map((t) => [t.id, t]));
-  const free = targets.filter((t) => !actions.some((a) => a.target === t.id));
-  const groups = [...new Set(free.map((t) => t.group))].map((g) => ({ label: g, list: free.filter((t) => t.group === g) }));
-  const set = (i: number, patch: Partial<ScheduleAction>) => onChange(actions.map((a, j) => (j === i ? { ...a, ...patch } : a)));
-  const add = (id: string) => {
-    const t = byId.get(id);
-    if (!t) return;
-    // What it most likely should do instead of going off: a white, or on.
-    const mode = t.modes.includes('white') ? 'white' : 'on';
-    onChange([...actions, { ...NEW_ACTION, target: id, mode }]);
+  const of = (id: string) => actions.find((a) => a.target === id);
+  // Actions for lights no longer added to the site (or gone from Home Assistant): shown, to leave out.
+  const gone = actions.filter((a) => !byId.has(a.target));
+  const groups = [...new Set(targets.map((t) => t.group))].map((g) => ({ label: g, list: targets.filter((t) => t.group === g) }));
+  const patch = (id: string, p: Partial<ScheduleAction>) => onChange(actions.map((a) => (a.target === id ? { ...a, ...p } : a)));
+  const setMode = (t: Target, mode: ActionMode) => {
+    if (mode === 'off') onChange(actions.filter((x) => x.target !== t.id));
+    else if (of(t.id)) patch(t.id, { mode });
+    else if (actions.length < MAX_ACTIONS) onChange([...actions, { ...NEW_ACTION, target: t.id, mode }]);
   };
+  const label = (id: string) => byId.get(id)?.name ?? id;
   return (
     <div className="rounded-xl bg-stone-50 px-3 py-2.5 ring-1 ring-stone-200/70 dark:bg-stone-950/40 dark:ring-stone-800">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -425,92 +428,124 @@ function OffActions({ targets, name, actions, onChange }: { targets: Target[]; n
           <Moon className="mr-1 -mt-0.5 inline size-3.5" />
           At its off, every light goes off
           {targets.some((t) => t.entity) ? ' (Home Assistant lights back in their own white)' : ''}
-          {actions.length ? '. Instead:' : '. Set a light to a color or a white instead, or a switch on.'}
-        </p>
-        {groups.length && actions.length < MAX_ACTIONS ? (
-          <Select aria-label={`${name}: set a light at its off`} className="!h-8 !w-auto max-w-full text-xs" value="" onChange={(e) => add(e.target.value)}>
-            <option value="">Set a light…</option>
-            {groups.map((g) => (
-              <optgroup key={g.label} label={g.label}>
-                {g.list.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                    {t.entity?.area ? ` (${t.entity.area})` : ''}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </Select>
-        ) : null}
-      </div>
-      {actions.length ? (
-        <ul className="mt-2 space-y-1.5">
-          {actions.map((a, i) => {
-            const t = byId.get(a.target);
-            const label = t?.name ?? a.target;
-            const modes = t?.modes ?? ACTION_MODES;
-            return (
-              <li key={a.target} className="flex flex-wrap items-center gap-2 text-sm">
-                {t?.entity ? <EntityIcon e={t.entity} /> : <RouterIcon className="size-4 shrink-0 text-stone-400" />}
-                <span className="min-w-0 flex-1 basis-32 truncate" title={t?.entity ? t.entity.id : undefined}>
-                  {label}
-                  {!t ? <span className="text-xs text-amber-700 dark:text-amber-300"> (gone)</span> : null}
+          {actions.length ? (
+            <>
+              , except:{' '}
+              {actions.map((a, i) => (
+                <span key={a.target}>
+                  {i ? ', ' : ''}
+                  <span className="font-medium text-stone-700 dark:text-stone-200">{label(a.target)}</span>{' '}
+                  {a.mode === 'white' || a.mode === 'color' ? (
+                    <span className="mr-1 inline-block size-2.5 rounded-full align-middle ring-1 ring-stone-300 dark:ring-stone-700" style={{ background: a.mode === 'color' ? a.color : `rgb(${kelvinRgb(a.kelvin).join(',')})` }} />
+                  ) : null}
+                  {a.mode === 'color' ? `at ${a.brightness} %` : describeAction(a)}
+                  {byId.has(a.target) ? '' : ' (not added to the site)'}
                 </span>
-                <Select aria-label={`${label} at the off`} className="!h-8 !w-auto text-xs" value={a.mode} onChange={(ev) => set(i, { mode: ev.target.value as ActionMode })}>
-                  {(modes.includes(a.mode) ? modes : [...modes, a.mode]).map((m) => (
-                    <option key={m} value={m}>
-                      {MODE_NAMES[m]}
-                    </option>
-                  ))}
-                </Select>
-                {a.mode === 'white' ? (
-                  <label className="flex items-center gap-1 text-xs text-stone-500">
-                    <span className="size-4 rounded-full ring-1 ring-stone-300 dark:ring-stone-700" style={{ background: `rgb(${kelvinRgb(a.kelvin).join(',')})` }} />
-                    <Input
-                      aria-label={`${label}: color temperature, kelvin`}
-                      type="number"
-                      min={KELVIN.min}
-                      max={KELVIN.max}
-                      step={100}
-                      className="!h-8 !w-20 text-xs text-stone-900 dark:text-stone-100"
-                      value={a.kelvin}
-                      onChange={(ev) => set(i, { kelvin: Math.round(Number(ev.target.value)) || NEW_ACTION.kelvin })}
-                      onBlur={() => set(i, { kelvin: Math.min(KELVIN.max, Math.max(KELVIN.min, a.kelvin)) })}
-                    />
-                    K
-                  </label>
-                ) : a.mode === 'color' ? (
-                  <input
-                    type="color"
-                    aria-label={`${label}: color`}
-                    className="h-8 w-10 cursor-pointer rounded-lg bg-transparent"
-                    value={a.color}
-                    onChange={(ev) => set(i, { color: ev.target.value.toLowerCase() })}
-                  />
-                ) : null}
-                {a.mode !== 'off' && (t?.dimmable ?? true) ? (
-                  <label className="flex items-center gap-1 text-xs text-stone-500">
-                    <Input
-                      aria-label={`${label}: brightness at the off`}
-                      type="number"
-                      min={1}
-                      max={100}
-                      className="!h-8 !w-16 text-xs text-stone-900 dark:text-stone-100"
-                      value={a.brightness}
-                      onChange={(ev) => set(i, { brightness: Math.min(100, Math.max(1, Math.round(Number(ev.target.value)) || 1)) })}
-                    />
-                    %
-                  </label>
-                ) : null}
-                <Button size="sm" variant="ghost" aria-label={`Leave ${label} out`} title="Leave out: off with the rest" className="px-2 text-stone-500" onClick={() => onChange(actions.filter((_, j) => j !== i))}>
-                  <X />
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
+              ))}
+            </>
+          ) : (
+            '.'
+          )}
+        </p>
+        <Button size="sm" aria-expanded={open} aria-label={`${name}: lights at its off`} className="!h-8 text-xs" onClick={() => setOpen((o) => !o)}>
+          {open ? 'Done' : actions.length ? 'Change' : 'Set lights…'}
+        </Button>
+      </div>
+      {open ? (
+        <div className="mt-2.5 space-y-3">
+          {groups.map((g) => (
+            <div key={g.label}>
+              <p className="mb-1 text-[11px] font-medium tracking-wide text-stone-400 uppercase">{g.label}</p>
+              <ul className="space-y-1.5">
+                {g.list.map((t) => (
+                  <ActionRow key={t.id} t={t} a={of(t.id)} full={actions.length >= MAX_ACTIONS} onMode={(m) => setMode(t, m)} onChange={(p) => patch(t.id, p)} />
+                ))}
+              </ul>
+            </div>
+          ))}
+          {gone.length ? (
+            <ul className="space-y-1.5">
+              {gone.map((a) => (
+                <li key={a.target} className="flex items-center gap-2 text-sm">
+                  <RouterIcon className="size-4 shrink-0 text-stone-400" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {a.target} {describeAction(a)}
+                    <span className="text-xs text-amber-700 dark:text-amber-300"> (not added to the site any more)</span>
+                  </span>
+                  <Button size="sm" variant="ghost" aria-label={`Leave ${a.target} out`} className="px-2 text-stone-500" onClick={() => onChange(actions.filter((x) => x.target !== a.target))}>
+                    <X />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {!targets.some((t) => t.entity) ? (
+            <p className="text-xs text-stone-500">
+              Home Assistant lights and switches show here once they are added in{' '}
+              <Link to="/admin/devices?tab=ha" className={tabLink}>
+                Devices → Home Assistant
+              </Link>
+              .
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </div>
+  );
+}
+
+/** One light at the off: Off with the rest, or what it does instead (a white, a color, on) and how bright. */
+function ActionRow({ t, a, full, onMode, onChange }: { t: Target; a: ScheduleAction | undefined; full: boolean; onMode: (m: ActionMode) => void; onChange: (p: Partial<ScheduleAction>) => void }) {
+  const mode = a?.mode ?? 'off';
+  const modes = t.modes.includes(mode) ? t.modes : [...t.modes, mode];
+  return (
+    <li className="flex flex-wrap items-center gap-2 text-sm">
+      {t.entity ? <EntityIcon e={t.entity} /> : <RouterIcon className="size-4 shrink-0 text-stone-400" />}
+      <span className={cn('min-w-0 flex-1 basis-32 truncate', !a && 'text-stone-500 dark:text-stone-400')} title={t.entity ? t.entity.id : undefined}>
+        {t.name}
+        {t.entity?.area ? <span className="text-xs text-stone-400"> ({t.entity.area})</span> : null}
+      </span>
+      <Select aria-label={`${t.name} at the off`} className="!h-8 !w-auto text-xs" value={mode} onChange={(ev) => onMode(ev.target.value as ActionMode)}>
+        {modes.map((m) => (
+          <option key={m} value={m} disabled={!a && full && m !== 'off'}>
+            {m === 'off' ? 'Off (with the rest)' : MODE_NAMES[m]}
+          </option>
+        ))}
+      </Select>
+      {a?.mode === 'white' ? (
+        <label className="flex items-center gap-1 text-xs text-stone-500">
+          <span className="size-4 rounded-full ring-1 ring-stone-300 dark:ring-stone-700" style={{ background: `rgb(${kelvinRgb(a.kelvin).join(',')})` }} />
+          <Input
+            aria-label={`${t.name}: color temperature, kelvin`}
+            type="number"
+            min={KELVIN.min}
+            max={KELVIN.max}
+            step={100}
+            className="!h-8 !w-20 text-xs text-stone-900 dark:text-stone-100"
+            value={a.kelvin}
+            onChange={(ev) => onChange({ kelvin: Math.round(Number(ev.target.value)) || NEW_ACTION.kelvin })}
+            onBlur={() => onChange({ kelvin: Math.min(KELVIN.max, Math.max(KELVIN.min, a.kelvin)) })}
+          />
+          K
+        </label>
+      ) : a?.mode === 'color' ? (
+        <input type="color" aria-label={`${t.name}: color`} className="h-8 w-10 cursor-pointer rounded-lg bg-transparent" value={a.color} onChange={(ev) => onChange({ color: ev.target.value.toLowerCase() })} />
+      ) : null}
+      {a && a.mode !== 'off' && t.dimmable ? (
+        <label className="flex items-center gap-1 text-xs text-stone-500">
+          <Input
+            aria-label={`${t.name}: brightness at the off`}
+            type="number"
+            min={1}
+            max={100}
+            className="!h-8 !w-16 text-xs text-stone-900 dark:text-stone-100"
+            value={a.brightness}
+            onChange={(ev) => onChange({ brightness: Math.min(100, Math.max(1, Math.round(Number(ev.target.value)) || 1)) })}
+          />
+          %
+        </label>
+      ) : null}
+    </li>
   );
 }
 
