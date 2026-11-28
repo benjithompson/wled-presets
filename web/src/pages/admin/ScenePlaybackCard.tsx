@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { SCENE_TRANSITION_SECONDS, TRANSITION_CHOICES, transitionInfo } from '../../../../shared/transitions.ts';
 import type { Settings } from '../../../../shared/types.ts';
-import { Button, Card, CardHeader, Field, Input, Select } from '../../components/ui.tsx';
+import { Button, Card, CardHeader, Field, NumberField, Select } from '../../components/ui.tsx';
 import { api } from '../../lib/api.ts';
 import { relativeTime } from '../../lib/utils.ts';
 import { OVERVIEW } from './AdminLayout.tsx';
@@ -71,7 +71,7 @@ export function ScenePlaybackCard() {
             )
           }
         >
-          {(id) => <Input id={id} type="number" min={0} max={1440} step={1} value={v.revertMinutes} onChange={(e) => s.set('revertMinutes', Math.max(0, Number(e.target.value) || 0))} />}
+          {(id) => <NumberField id={id} min={0} max={1440} step={1} value={v.revertMinutes} onValue={(n) => s.set('revertMinutes', Math.round(n))} />}
         </Field>
         <Field
           label="Transition"
@@ -94,15 +94,14 @@ export function ScenePlaybackCard() {
         </Field>
         <Field label="Transition length (seconds)" hint={`${SCENE_TRANSITION_SECONDS.min} to ${SCENE_TRANSITION_SECONDS.max} seconds.`}>
           {(id) => (
-            <Input
+            <NumberField
               id={id}
-              type="number"
               min={SCENE_TRANSITION_SECONDS.min}
               max={SCENE_TRANSITION_SECONDS.max}
               step={0.1}
               disabled={v.sceneTransition === 'none'}
               value={v.sceneTransitionSeconds}
-              onChange={(e) => s.set('sceneTransitionSeconds', Math.max(0, Number(e.target.value) || 0))}
+              onValue={(n) => s.set('sceneTransitionSeconds', n)}
             />
           )}
         </Field>
