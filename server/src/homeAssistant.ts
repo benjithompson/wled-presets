@@ -315,6 +315,7 @@ export class HomeAssistant {
   async refresh(): Promise<{ ok: boolean; changed: (HaEntity & { from: string })[] }> {
     // The WebSocket, for its events (made once, and again after new settings).
     this.ws();
+    const asked = Date.now();
     const r = await this.request<HaState[]>('/api/states');
     if (!r.ok) {
       this.status = { ok: false, error: r.error };
@@ -329,6 +330,11 @@ export class HomeAssistant {
     for (const s of list) {
       const e = { ...entityOf(s, this.places.get(s.entity_id)), zigbee: this.zha.has(s.entity_id) };
       const prev = this.states.get(e.id);
+      // Switched by the site while the answer was on its way: what the site sent is newer than the answer.
+      if (prev && (this.writes.get(e.id) ?? 0) >= asked) {
+        next.set(e.id, prev);
+        continue;
+      }
       if (prev && prev.state !== e.state) changed.push({ ...e, from: prev.state });
       next.set(e.id, e);
     }
