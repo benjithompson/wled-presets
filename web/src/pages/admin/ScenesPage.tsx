@@ -8,7 +8,7 @@ import type { Layout } from '../../../../shared/layout.ts';
 import { toast } from 'sonner';
 import type { DeviceWithStatus, Scene } from '../../../../shared/types.ts';
 import { Tabs, TabPanel, useTab } from '../../components/tabs.tsx';
-import { Badge, Button, Card, ConfirmDialog, Dialog, Empty, Field, Input, PageHeader, Select, Spinner, StatusDot } from '../../components/ui.tsx';
+import { Badge, Button, Card, ConfirmDialog, Dialog, Empty, Field, Input, NumberField, PageHeader, Select, Spinner, StatusDot } from '../../components/ui.tsx';
 import { MoreButton } from '../../components/mobile.tsx';
 import { api, type Overview, isQueued } from '../../lib/api.ts';
 import { copyLink, downloadJson, errorText } from '../../lib/utils.ts';
@@ -830,15 +830,14 @@ function PlaylistEditor({ scene, scenes, onClose }: { scene: Scene | null; scene
           </Field>
           <Field label="Transition length (seconds)" hint="Effects and sequences transition; a WLED preset changes as WLED does.">
             {(id) => (
-              <Input
+              <NumberField
                 id={id}
-                type="number"
                 min={SCENE_TRANSITION_SECONDS.min}
                 max={SCENE_TRANSITION_SECONDS.max}
                 step={0.1}
                 disabled={p.transition === 'none'}
                 value={p.transitionSeconds}
-                onChange={(e) => set({ transitionSeconds: Math.max(0, Number(e.target.value) || 0) })}
+                onValue={(n) => set({ transitionSeconds: n })}
               />
             )}
           </Field>

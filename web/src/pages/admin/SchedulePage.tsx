@@ -28,7 +28,7 @@ import {
   type SchedulePeriod,
   type ScheduleTime
 } from '../../../../shared/schedule.ts';
-import { Button, Card, CardHeader, Field, Input, PageHeader, Select, Spinner, Switch } from '../../components/ui.tsx';
+import { Button, Card, CardHeader, Field, Input, NumberField, PageHeader, Select, Spinner, Switch } from '../../components/ui.tsx';
 import { Tabs, TabPanel, tabLink, useTab } from '../../components/tabs.tsx';
 import { api } from '../../lib/api.ts';
 import { haId, type HaEntity, type HaView } from '../../../../shared/homeAssistant.ts';
@@ -243,14 +243,7 @@ export function SchedulePage() {
                   {form.wake ? (
                     <label className="flex items-center gap-2 text-sm text-stone-600 dark:text-stone-300">
                       Off again after
-                      <Input
-                        type="number"
-                        className="!w-20"
-                        min={IDLE_MINUTES.min}
-                        max={IDLE_MINUTES.max}
-                        value={form.idleMinutes}
-                        onChange={(e) => set({ idleMinutes: Math.min(IDLE_MINUTES.max, Math.max(IDLE_MINUTES.min, Math.round(Number(e.target.value) || IDLE_MINUTES.min))) })}
-                      />
+                      <NumberField className="!w-20" min={IDLE_MINUTES.min} max={IDLE_MINUTES.max} value={form.idleMinutes} onValue={(n) => set({ idleMinutes: Math.round(n) })} />
                       min unused
                     </label>
                   ) : null}
@@ -515,16 +508,14 @@ function ActionRow({ t, a, full, onMode, onChange }: { t: Target; a: ScheduleAct
       {a?.mode === 'white' ? (
         <label className="flex items-center gap-1 text-xs text-stone-500">
           <span className="size-4 rounded-full ring-1 ring-stone-300 dark:ring-stone-700" style={{ background: `rgb(${kelvinRgb(a.kelvin).join(',')})` }} />
-          <Input
+          <NumberField
             aria-label={`${t.name}: color temperature, kelvin`}
-            type="number"
             min={KELVIN.min}
             max={KELVIN.max}
             step={100}
             className="!h-8 !w-20 text-xs text-stone-900 dark:text-stone-100"
             value={a.kelvin}
-            onChange={(ev) => onChange({ kelvin: Math.round(Number(ev.target.value)) || NEW_ACTION.kelvin })}
-            onBlur={() => onChange({ kelvin: Math.min(KELVIN.max, Math.max(KELVIN.min, a.kelvin)) })}
+            onValue={(n) => onChange({ kelvin: Math.round(n) })}
           />
           K
         </label>
@@ -533,14 +524,13 @@ function ActionRow({ t, a, full, onMode, onChange }: { t: Target; a: ScheduleAct
       ) : null}
       {a && a.mode !== 'off' && t.dimmable ? (
         <label className="flex items-center gap-1 text-xs text-stone-500">
-          <Input
+          <NumberField
             aria-label={`${t.name}: brightness at the off`}
-            type="number"
             min={1}
             max={100}
             className="!h-8 !w-16 text-xs text-stone-900 dark:text-stone-100"
             value={a.brightness}
-            onChange={(ev) => onChange({ brightness: Math.min(100, Math.max(1, Math.round(Number(ev.target.value)) || 1)) })}
+            onValue={(n) => onChange({ brightness: Math.round(n) })}
           />
           %
         </label>
@@ -641,15 +631,14 @@ function TimeField({ label, name, value, onChange }: { label: string; name: stri
             <Input type="time" className="!w-36" aria-label={`${aria}: time`} required value={value.time} onChange={(e) => e.target.value && onChange({ ...value, time: e.target.value })} />
           ) : (
             <>
-              <Input
-                type="number"
+              <NumberField
                 className="!w-20"
                 aria-label={`${aria}: minutes`}
                 min={0}
                 max={OFFSET_MINUTES}
                 step={5}
                 value={minutes}
-                onChange={(e) => onChange({ ...value, offset: sign * Math.min(OFFSET_MINUTES, Math.max(0, Math.round(Number(e.target.value) || 0))) })}
+                onValue={(n) => onChange({ ...value, offset: sign * Math.round(n) })}
               />
               <Select className="!w-32" aria-label={`${aria}: before or after`} value={sign} onChange={(e) => onChange({ ...value, offset: Number(e.target.value) * minutes })}>
                 <option value={1}>min after</option>

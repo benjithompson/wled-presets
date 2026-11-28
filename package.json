@@ -1,6 +1,6 @@
 {
   "name": "wled-presets",
-  "version": "2.88.2",
+  "version": "2.88.3",
   "private": true,
   "type": "module",
   "description": "Public preset picker and admin console for WLED devices",

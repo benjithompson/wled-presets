@@ -114,6 +114,43 @@ export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputEleme
   return <input className={cn(inputBase, 'h-10', className)} {...rest} />;
 }
 
+/**
+ * A number field that can be emptied to type a new number: what is typed shows as typed, and each
+ * number in it is passed on as it is typed. Left empty (or with no number), it shows the last
+ * number again; one past `min` or `max` is brought within them.
+ */
+export function NumberField({
+  value,
+  onValue,
+  min,
+  max,
+  onBlur,
+  ...rest
+}: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'min' | 'max' | 'type'> & { value: number; onValue: (n: number) => void; min?: number; max?: number }) {
+  // What is typed, while it is being typed; null: the value.
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <Input
+      type="number"
+      min={min}
+      max={max}
+      value={text ?? (Number.isFinite(value) ? String(value) : '')}
+      onChange={(e) => {
+        setText(e.target.value);
+        const n = e.target.value.trim() === '' ? NaN : Number(e.target.value);
+        if (Number.isFinite(n)) onValue(n);
+      }}
+      onBlur={(e) => {
+        setText(null);
+        const kept = Math.min(max ?? Infinity, Math.max(min ?? -Infinity, value));
+        if (Number.isFinite(value) && kept !== value) onValue(kept);
+        onBlur?.(e);
+      }}
+      {...rest}
+    />
+  );
+}
+
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select className={cn(inputBase, 'h-10 appearance-none bg-[length:16px] bg-[right_0.6rem_center] bg-no-repeat pr-8', className)} style={{ backgroundImage: CHEVRON }} {...rest}>

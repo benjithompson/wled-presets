@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SkipForward, Users, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { clock, DEFAULT_LINE, type LineSettings } from '../../../../shared/line.ts';
-import { Button, Card, CardHeader, Field, Input, Switch } from '../../components/ui.tsx';
+import { Button, Card, CardHeader, Field, NumberField, Switch } from '../../components/ui.tsx';
 import { api } from '../../lib/api.ts';
 import { errorText } from '../../lib/utils.ts';
 
@@ -36,7 +36,7 @@ export function LineCard() {
   const pass = useMutation({ mutationFn: api.passTurn, onSuccess: done, onError: (e) => toast.error(errorText(e)) });
 
   if (error) return null;
-  const num = (key: keyof Omit<LineSettings, 'enabled'>) => (e: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...s, [key]: Number(e.target.value) });
+  const num = (key: keyof Omit<LineSettings, 'enabled'>) => (n: number) => setDraft({ ...s, [key]: n });
 
   return (
     <Card className="mb-5">
@@ -61,16 +61,16 @@ export function LineCard() {
       {s.enabled ? (
         <div className="grid gap-4 px-5 py-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Quick turn (seconds)" hint="A scene or a color picked while nobody else waits keeps the lights this long. Each visitor also waits this long between changes.">
-            {(id) => <Input id={id} type="number" min={3} max={600} value={s.quickSeconds} onChange={num('quickSeconds')} />}
+            {(id) => <NumberField id={id} min={3} max={600} value={s.quickSeconds} onValue={num('quickSeconds')} />}
           </Field>
           <Field label="Busy turn (seconds)" hint="A scene or a color whose turn comes while others still wait plays this long.">
-            {(id) => <Input id={id} type="number" min={10} max={3600} value={s.showSeconds} onChange={num('showSeconds')} />}
+            {(id) => <NumberField id={id} min={10} max={3600} value={s.showSeconds} onValue={num('showSeconds')} />}
           </Field>
           <Field label="Game turn (minutes)" hint="A game turn lasts this long, on a clock everyone sees. With someone waiting it also ends with its game; with nobody waiting it plays on, and gets one more minute once someone joins.">
-            {(id) => <Input id={id} type="number" min={1} max={60} step={0.5} value={s.turnMinutes} onChange={num('turnMinutes')} />}
+            {(id) => <NumberField id={id} min={1} max={60} step={0.5} value={s.turnMinutes} onValue={num('turnMinutes')} />}
           </Field>
           <Field label="Time to start a turn (seconds)" hint="The next player has this long to start playing (their game starts on its own when their Play page is open) or to tap Play, or the line moves on.">
-            {(id) => <Input id={id} type="number" min={10} max={300} value={s.offerSeconds} onChange={num('offerSeconds')} />}
+            {(id) => <NumberField id={id} min={10} max={300} value={s.offerSeconds} onValue={num('offerSeconds')} />}
           </Field>
         </div>
       ) : null}
