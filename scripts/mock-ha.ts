@@ -26,8 +26,8 @@ export function startMockHa(port = 0, token = 'mock-home-assistant-token-0123456
   const zhaDevices = [
     { ieee: '00:17:88:01:0b:2a:3c:4d', name: 'Porch bulb', entities: [{ entity_id: 'light.porch', name: 'Porch' }], signature: { endpoints: { '11': { profile_id: 260, input_clusters: ['0x0000', '0x0006', '0x0008', '0x0300'], output_clusters: ['0x0019'] }, '242': { input_clusters: [], output_clusters: ['0x0021'] } } } }
   ];
-  /** How long a service takes, in ms: a Zigbee light answers when it took the command. */
-  const timing = { serviceMs: 0 };
+  /** How long a service takes, in ms: a Zigbee light answers when it took the command. statesMs: how long the states take to arrive, as read when asked. */
+  const timing = { serviceMs: 0, statesMs: 0 };
 
   /** Does a service, as both APIs do. Null: no such entity. */
   const service = (domain: string, name: string, body: Record<string, unknown>, via: 'rest' | 'ws'): MockEntity | null => {
@@ -65,7 +65,10 @@ export function startMockHa(port = 0, token = 'mock-home-assistant-token-0123456
     req.on('data', (c) => (raw += c));
     req.on('end', () => {
       if (req.method === 'GET' && req.url === '/api/config') return json(200, { version: '2026.11.3', location_name: 'Home' });
-      if (req.method === 'GET' && req.url === '/api/states') return json(200, [...states].map(([entity_id, s]) => ({ entity_id, state: s.state, attributes: s.attributes })));
+      if (req.method === 'GET' && req.url === '/api/states') {
+        const list = [...states].map(([entity_id, s]) => ({ entity_id, state: s.state, attributes: { ...s.attributes } }));
+        return void setTimeout(() => json(200, list), timing.statesMs);
+      }
       // The site's one template (PLACES_TEMPLATE), answered as Home Assistant would render it.
       if (req.method === 'POST' && req.url === '/api/template') {
         const rows = [...states].filter(([id]) => /^(light|switch)\./.test(id)).map(([id, s]) => [id, s.place?.area ?? '', s.place?.device ?? '', s.place?.integration ?? '']);

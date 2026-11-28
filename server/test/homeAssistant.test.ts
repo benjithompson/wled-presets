@@ -78,6 +78,7 @@ beforeEach(async () => {
   ha.calls.length = 0;
   ha.hooks.onSwitch = undefined;
   ha.timing.serviceMs = 0;
+  ha.timing.statesMs = 0;
   roof.behave.quiet = false;
   for (const [id, s] of [['switch.roof_psu', 'on'], ['switch.tree_psu', 'on'], ['light.porch', 'off'], ['light.garage', 'off']]) ha.states.get(id)!.state = s;
   // Each test starts with the lights at full (a light that is sent no level keeps the last).
@@ -162,8 +163,10 @@ describe('lights in home assistant', () => {
     ha.states.set('light.porch', porch);
     expect(r.json.result.failed.map((f: { deviceId: string }) => f.deviceId)).toEqual(['ha:light.porch']);
     expect(t.db.listLogs(5, null).find((l) => l.message.startsWith('All lights switched off'))?.message).toContain('not taken by "Porch" (Unknown entity)');
-    await until(() => porch.state === 'off');
-    expect(t.db.listLogs(5, null)[0].message).toBe('"Porch" switched off again, as it failed before');
+    // The retry's line is written once Home Assistant has answered it, a moment after the light is off.
+    const again = '"Porch" switched off again, as it failed before';
+    await until(() => t.db.listLogs(5, null)[0]?.message === again);
+    expect(porch.state).toBe('off');
 
     // Switched on in Home Assistant by someone: no check sends the site's off again.
     const calls = ha.calls.length;
@@ -688,6 +691,24 @@ describe('home assistant lights in the layout', () => {
     expect(ha.calls.at(-1)).toMatchObject({ service: 'light.turn_on', via: 'ws', body: { rgb_color: [0, 0, 255] } });
     expect((await t.home.set('light.porch', false, { via: 'rest' })).ok).toBe(true);
     expect(ha.calls.at(-1)).toMatchObject({ service: 'light.turn_off', via: 'rest' });
+    t.home.close();
+  });
+
+  it("keep what the site sent when Home Assistant's states were read before it", async () => {
+    await connect();
+    expect(t.home.entity('light.porch')?.state).toBe('off');
+    // The states are read with the porch off, and arrive after the site switched it on.
+    ha.timing.statesMs = 150;
+    const reading = t.home.refresh();
+    await wait(30);
+    expect((await t.home.set('light.porch', true, { bri: 200 })).ok).toBe(true);
+    expect((await reading).changed).toEqual([]);
+    expect(t.home.entity('light.porch')?.state).toBe('on');
+    // Read again after it: Home Assistant's word goes.
+    ha.timing.statesMs = 0;
+    ha.states.get('light.porch')!.state = 'off';
+    await t.home.refresh();
+    expect(t.home.entity('light.porch')?.state).toBe('off');
     t.home.close();
   });
 
