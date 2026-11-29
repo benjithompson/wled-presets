@@ -85,6 +85,9 @@ interface Link {
   httpMs: number;
   /** When the device last got a frame from this link (0: not yet, or it must get the next one). */
   sentAt: number;
+  /** Frames sent since countFrom (see checked): a still or slow picture is sent less than its rate. */
+  count: number;
+  countFrom: number;
 }
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => {
@@ -136,7 +139,7 @@ export class LightSender {
     const now = Date.now();
     let link = this.links.get(d.id);
     if (!link) {
-      link = { mode: 'checking', startedAt: now, lastFrame: now, probing: false, inflight: false, lastHttp: 0, woke: Promise.resolve(), flight: Promise.resolve(), device: d, idleTimer: null, httpMs: 80, sentAt: 0, note: 'Checking that real-time UDP (DDP) reaches the device.' };
+      link = { mode: 'checking', startedAt: now, lastFrame: now, probing: false, inflight: false, lastHttp: 0, woke: Promise.resolve(), flight: Promise.resolve(), device: d, idleTimer: null, httpMs: 80, sentAt: 0, count: 0, countFrom: now, note: 'Checking that real-time UDP (DDP) reaches the device.' };
       link.woke = this.wake(d, link);
       // We may have told the device to ignore real-time data a moment ago (see end()); a new
       // stream must undo that, or the device would keep ignoring it.
@@ -167,6 +170,7 @@ export class LightSender {
     const sent = link.mode === 'http' ? this.sendHttp(d, link, rgb) : (this.udp.sendDdp(d.host, d.info?.ddpport ?? DDP_PORT, rgb), true);
     if (!sent) return;
     link.sentAt = now;
+    link.count++;
     f.next = f.shown;
     f.shown = rgb;
   }
@@ -194,8 +198,18 @@ export class LightSender {
    */
   checked(d: DeviceTarget, c: DeviceCheck) {
     const link = this.links.get(d.id);
-    const sending = link && link.mode === 'udp' && Date.now() - link.lastFrame < IDLE_MS ? this.rate(d) : 0;
-    const change = this.hold.checked(d.id, d.name, c, sending, this.maxFps, this.clockHz);
+    const now = Date.now();
+    const sending = link && link.mode === 'udp' && now - link.lastFrame < IDLE_MS ? this.rate(d) : 0;
+    // The frames it was sent since the last check: fewer than its rate while the picture is
+    // still or slow (a frame it already shows is not sent again), and it can only show those.
+    let sent: number | undefined;
+    if (link) {
+      const s = (now - link.countFrom) / 1000;
+      if (s >= 1) sent = link.count / s;
+      link.count = 0;
+      link.countFrom = now;
+    }
+    const change = this.hold.checked(d.id, d.name, c, sending, this.maxFps, this.clockHz, sent);
     if (change) this.log(change.includes('behind') ? 'warn' : 'info', change);
   }
 
