@@ -53,6 +53,42 @@ describe('a device that falls behind', () => {
     expect(hold.limit('w')).toBe(10);
   });
 
+  it('is judged by the frames it was actually sent: a still or slow picture is sent fewer', () => {
+    const hold = new FrameRateHold();
+    // 40 a second, but the picture hardly moved: 2 sent, 2 shown. Nothing to judge.
+    expect(hold.checked('w', 'Windows', { ok: true, ms: 90, fps: 2 }, 40, 40, 40, 2)).toBeNull();
+    // A slow effect: 12 sent, 11 shown. Keeping up.
+    expect(hold.checked('w', 'Windows', { ok: true, ms: 90, fps: 11 }, 40, 40, 40, 12)).toBeNull();
+    expect(hold.limit('w')).toBe(60);
+    // 20 sent, 3 shown: behind, said with what it was sent.
+    expect(hold.checked('w', 'Windows', { ok: true, ms: 90, fps: 3 }, 40, 40, 40, 20)).toMatch(/shows 3 of 20 frames a second\): sending it 20 /);
+    // Slow to answer is behind whatever it was sent.
+    expect(hold.checked('w', 'Windows', { ok: true, ms: 2500, fps: 1 }, 20, 40, 40, 1)).toMatch(/takes 2\.5 s to answer/);
+    // Held, with a still picture and quick answers: it counts as keeping up.
+    for (let i = 0; i < 5; i++) expect(hold.checked('w', 'Windows', { ok: true, ms: 90, fps: 1 }, 13.3, 40, 40, 1)).toBeNull();
+    expect(hold.checked('w', 'Windows', { ok: true, ms: 90, fps: 1 }, 13.3, 40, 40, 1)).toMatch(/keeps up/);
+  });
+
+  it('counts the frames the sender actually sends a device between checks', async () => {
+    const sender = new LightSender();
+    sender.maxFps = 30;
+    sender.clockHz = 30;
+    const device = { id: 'w', name: 'Windows', host: '127.0.0.1', port: 1, enabled: true, info: { leds: { count: 3 }, outputs: [{ len: 3, type: 22 }] } };
+    const seen: number[] = [];
+    const checked = sender.hold.checked.bind(sender.hold);
+    sender.hold.checked = (id, name, c, sending, cap, clock, sent) => (seen.push(sent ?? -1), checked(id, name, c, sending, cap, clock, sent));
+    // The same frame 30 times a second for 1.2 s: sent once (and again after RESEND_MS).
+    const still = new Uint8Array([10, 20, 30, 10, 20, 30, 10, 20, 30]);
+    for (let i = 0; i < 36; i++) {
+      sender.send(device, still);
+      await wait(33);
+    }
+    sender.checked(device, { ok: true, ms: 90, fps: 2 });
+    expect(seen[0]).toBeLessThan(3);
+    expect(sender.hold.limit('w')).toBe(60);
+    sender.close();
+  });
+
   it('steps by even shares of the clock it runs on', () => {
     const hold = new FrameRateHold();
     expect(hold.checked('w', 'Windows', { ok: true, ms: 100, fps: 5 }, 42, 42, 42)).toMatch(/sending it 21 /);
