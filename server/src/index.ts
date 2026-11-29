@@ -17,6 +17,8 @@ import { GameHost } from './game/host.ts';
 import { readLayout } from './layoutStore.ts';
 import { LayoutPreview } from './layoutPreview.ts';
 import { FramePipeline } from './framePipeline.ts';
+import { stallText } from './frameLoop.ts';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { LightSender } from './lightSender.ts';
 import { frameClock } from './ledTiming.ts';
 import { RoofView } from './roofView.ts';
@@ -69,6 +71,16 @@ lights.onChecked = (d, c) => {
 // Everything that draws on the lights goes through one pipeline: the editors' previews win
 // over games and scenes.
 const pipeline = new FramePipeline(() => lights.liveDevices(), sender);
+// Frames that come late (the server paused) go in the log, at most once a minute: a stutter on
+// every device at once is the server's; one without such a line is lost on the way.
+const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+loopDelay.enable();
+const stallTimer = setInterval(() => {
+  const text = stallText(pipeline.health(), 1, loopDelay.max / 1e6);
+  loopDelay.reset();
+  if (text) lights.log('warn', 'lights', text);
+}, 60_000);
+stallTimer.unref();
 applyFrameRate();
 lights.settingsHook = applyFrameRate;
 // Home Assistant lights in the layout take the colors of their objects, about once a second.

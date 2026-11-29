@@ -156,6 +156,10 @@ export class FramePipeline {
   setRate(hz: number) {
     this.loop.setRate(hz);
   }
+  /** How the clock kept its beat since the last call (see FrameLoop.health). */
+  health() {
+    return this.loop.health();
+  }
   /** Most important first. */
   private sources: { source: FrameSource; priority: number }[] = [];
   private devices: () => DeviceTarget[];
