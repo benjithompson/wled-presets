@@ -215,6 +215,8 @@ export function TransitionIcon({ id }: { id: TransitionChoice }) {
     wipeLeft: `linear-gradient(90deg, ${a} 45%, ${b} 55%)`,
     wipeUp: `linear-gradient(0deg, ${b} 45%, ${a} 55%)`,
     wipeDown: `linear-gradient(180deg, ${b} 45%, ${a} 55%)`,
+    wipeToward: `radial-gradient(ellipse 150% 75% at 50% 0%, ${b} 55%, ${a} 63%)`,
+    wipeAway: `radial-gradient(ellipse 150% 75% at 50% 100%, ${b} 55%, ${a} 63%)`,
     diagonal: `linear-gradient(45deg, ${b} 45%, ${a} 55%)`,
     splitOut: `linear-gradient(90deg, ${a} 22%, ${b} 30% 70%, ${a} 78%)`,
     splitIn: `linear-gradient(90deg, ${b} 22%, ${a} 30% 70%, ${b} 78%)`,

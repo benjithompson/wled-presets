@@ -10,7 +10,7 @@
 import { clamp01 } from './color.ts';
 import { effectObjects, effectTarget, isSpatial, RunSet, YARD, type EffectSettings } from './effects.ts';
 import { activeLeds, isLine, segmentLeds, type Layout, type Stage } from './layout.ts';
-import { hashUnit, LedPlaces, pickTransition, transitionCoord, transitionWeights, unionBox, type Box, type TransitionChoice, type TransitionId } from './transitions.ts';
+import { emptyBox, growBox, hashUnit, LedPlaces, pickTransition, transitionCoord, transitionWeights, unionBox, type Box, type TransitionChoice, type TransitionId } from './transitions.ts';
 
 export { TRANSITION_CHOICES, TRANSITIONS, transitionInfo, type TransitionChoice, type TransitionId } from './transitions.ts';
 
@@ -365,9 +365,9 @@ export class SequencePlayer {
       }
     }
     runs.commit();
-    let box: Box = [Infinity, -Infinity, Infinity, -Infinity];
-    const { ux, uy } = this.places!;
-    for (const i of leds) box = [Math.min(box[0], ux[i]), Math.max(box[1], ux[i]), Math.min(box[2], uy[i]), Math.max(box[3], uy[i])];
+    const places = this.places!;
+    const box = emptyBox();
+    for (const i of leds) growBox(box, places, i);
     // Each target on its own: the whole yard is each object.
     const boxes: Box[] = [];
     let boxOf: Int32Array | null = null;
@@ -377,8 +377,8 @@ export class SequencePlayer {
       for (const key of keys) {
         const own = targetLeds(this.stage, this.layout, [key]).flatMap((g) => g.leds);
         if (!own.length) continue;
-        let b: Box = [Infinity, -Infinity, Infinity, -Infinity];
-        for (const i of own) b = [Math.min(b[0], ux[i]), Math.max(b[1], ux[i]), Math.min(b[2], uy[i]), Math.max(b[3], uy[i])];
+        const b = emptyBox();
+        for (const i of own) growBox(b, places, i);
         for (const i of own) which.set(i, boxes.length);
         boxes.push(b);
       }

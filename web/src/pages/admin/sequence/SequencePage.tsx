@@ -26,6 +26,7 @@ import {
   LightbulbOff,
   Magnet,
   Maximize2,
+  MoonStar,
   Pause,
   Play,
   Redo2,
@@ -45,6 +46,7 @@ import { toBytes } from '../../../../../shared/color.ts';
 import { effectInfo, paletteColors, YARD, type EffectId } from '../../../../../shared/effects.ts';
 import { buildStage, type Layout, type Stage } from '../../../../../shared/layout.ts';
 import { activeAt, clipEnd, emptySequence, newId, SequencePlayer, transitionInfo, type SeqClip, type Sequence } from '../../../../../shared/sequence.ts';
+import { serenade } from '../../../../../shared/serenade.ts';
 import { showcase, SHOWCASE_BPM, SHOWCASE_SECONDS } from '../../../../../shared/showcase.ts';
 import { Button, ConfirmDialog, Spinner } from '../../../components/ui.tsx';
 import { BottomSheet, MoreButton, type SheetSize } from '../../../components/mobile.tsx';
@@ -281,6 +283,14 @@ export function SequencePage() {
     } catch (e) {
       toast.error(`The showcase plays without music: ${errorText(e)}`, { id });
     }
+  }
+
+  /** A new serenade for this yard: a slow, quiet show with no music, ready to play. */
+  function newSerenade() {
+    if (!layout) return;
+    const n = (list?.sequences.filter((s) => s.name.startsWith('Serenade')).length ?? 0) + 1;
+    open(serenade(layout, n > 1 ? `Serenade ${n}` : 'Serenade'), false);
+    toast.success('Serenade ready: press play. Save it to keep it.');
   }
 
   /** Downloads the sequence as it is now, with its music, to keep it or open it on another site. */
@@ -730,6 +740,7 @@ export function SequencePage() {
           onOpen={(id) => guard(() => void loadById(id))}
           onNew={() => guard(() => open(emptySequence(`Sequence ${list.sequences.length + 1}`), false))}
           onShowcase={layout ? () => guard(() => void newShowcase()) : undefined}
+          onSerenade={layout ? () => guard(() => newSerenade()) : undefined}
           onOpenFile={() => fileInput.current?.click()}
           onSaveFile={() => void saveToFile()}
           onDuplicate={() => open({ ...seq, id: '', name: `${seq.name} copy` }, false)}
@@ -1142,6 +1153,7 @@ function SequenceMenu({
   onOpen,
   onNew,
   onShowcase,
+  onSerenade,
   onOpenFile,
   onSaveFile,
   onDuplicate,
@@ -1154,6 +1166,8 @@ function SequenceMenu({
   onNew: () => void;
   /** A 60-second show to a beat, made for this yard. */
   onShowcase?: () => void;
+  /** A slow, quiet show of three and a half minutes, made for this yard. */
+  onSerenade?: () => void;
   /** A sequence saved to a file, opened as a new one. */
   onOpenFile: () => void;
   /** This sequence, with its music, to a file. */
@@ -1194,6 +1208,17 @@ function SequenceMenu({
       {onShowcase ? (
         <button type="button" role="menuitem" className={item} onClick={() => (onClose(), onShowcase())} title="A 60-second show to a beat, made for this yard, with its music: the objects play like instruments over 3-D effects">
           <Sparkles /> New showcase (60 s, to a beat)
+        </button>
+      ) : null}
+      {onSerenade ? (
+        <button
+          type="button"
+          role="menuitem"
+          className={item}
+          onClick={() => (onClose(), onSerenade())}
+          title="A slow, relaxing show of three and a half minutes, made for this yard: whole-yard 3-D pictures and every object on its own, with light that glides side to side, up and down, and from the house to the street"
+        >
+          <MoonStar /> New serenade (3½ min, relaxing)
         </button>
       ) : null}
       <button type="button" role="menuitem" className={item} onClick={() => (onClose(), onOpenFile())} title="Open a sequence saved to a file (.wledseq), with its music, as a new sequence">
