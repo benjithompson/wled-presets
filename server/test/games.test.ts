@@ -405,7 +405,7 @@ describe('Roof Duel', () => {
   /**
    * Two phones playing well: 'a' (Fire, the left end) and 'b' (Ice, the right) serve, and hit the
    * ball back when it comes within `near` (a share of the roof that shows) of their end: one
-   * share for both, or one each (null: that side never swings).
+   * share for both, or one each (null: that side never swings). Each swing is a tap.
    * `extra` runs after each frame with where the ball is, for a test's own presses.
    */
   function rally(stage: ReturnType<typeof buildStage>, game: Game, frame: Frame, frames: number, near: number | readonly (number | null)[], extra?: (b: { at: number; x: number; dir: number }) => boolean | void) {
@@ -419,6 +419,7 @@ describe('Roof Duel', () => {
       if (f < ready[side]) return;
       ready[side] = f + 30;
       pressAs(game, side ? 'b' : 'a');
+      releaseAs(game, side ? 'b' : 'a');
     };
     for (; f < frames; f++) {
       game.update(1 / 60, frame);
@@ -536,12 +537,21 @@ describe('Roof Duel', () => {
     // Where it is on the roof track, and the ball each frame, in steps (the game's units).
     const { at: stepOf } = roofTrack(stage);
     const orbAt = stepOf[[...votes].sort((p, q) => q[1] - p[1])[0][0]];
-    // A tap just after the ball crosses it takes it (the brightest LED moving a few steps: the ball).
+    // A tap just after the ball crosses it takes it (the brightest LED moving a few steps, apart
+    // from the orb's own flashes: the ball).
     let prev = -1;
     let took = false;
-    rally(stage, game, frame, 60 * 9, 0.08, ({ at: led }) => {
-      const at = stepOf[led];
-      if (prev >= 0 && Math.abs(at - prev) < 12 && Math.min(prev, at) < orbAt - 1 && orbAt + 1 < Math.max(prev, at)) {
+    rally(stage, game, frame, 60 * 9, 0.08, () => {
+      let at = -1;
+      let best = -1;
+      for (let k = 0; k < stage.roofPath.length; k++) {
+        if (Math.abs(stepOf[k] - orbAt) < 2) continue;
+        const j = stage.roofPath[k] * 3;
+        const v = frame.data[j] + frame.data[j + 1] + frame.data[j + 2];
+        if (v > best) [best, at] = [v, stepOf[k]];
+      }
+      // (On its way to Fire, so the flash of taking it has faded by the time Ice must find the ball.)
+      if (prev >= 0 && Math.abs(at - prev) < 12 && at < orbAt - 1 && orbAt + 1 < prev) {
         pressAs(game, 'a');
         took = true;
       }
@@ -560,6 +570,139 @@ describe('Roof Duel', () => {
     expect(crossings.length).toBe(2);
     expect(Math.max(...crossings)).toBeLessThan(plain.at(-1)! * 0.8);
     expect(game.status().stats).toContainEqual({ label: '⚡ Fire power', value: 1 });
+  });
+
+  /**
+   * Fire's side of a rally, played by the test: `swing` runs on each frame the ball is on its way
+   * to Fire's end (u: how far along the roof that shows it is, 0 at Fire's end). Ice taps it back
+   * `ice` (a share of the roof) from its end, or never (null).
+   */
+  function fireRally(stage: ReturnType<typeof buildStage>, game: Game, frame: Frame, frames: number, ice: number | null, swing: (u: number) => void, stop: () => boolean) {
+    const [left, right] = seenEnds(stage);
+    rally(stage, game, frame, frames, [null, ice], ({ x, dir }) => {
+      if (game.status().phase === 'rally' && dir < 0) swing((x - left) / (right - left));
+      return stop();
+    });
+  }
+
+  it('flies a hit charged and let go at the tip faster than a tap there, which is no smash', () => {
+    seedRandom(3);
+    const stage = buildStage(sampleLayout());
+    const game = duelGame(stage);
+    const frame = new Frame(stage.pixelCount);
+    pressAs(game, 'a');
+    pressAs(game, 'b');
+    run(game, frame, 3.2);
+    // Ice never hits back: each point is Fire's one hit (after Ice's serve, so at the same pace),
+    // and the frames from it to the point show how fast it flew.
+    const shots: { mode: string; said: string; frames: number }[] = [];
+    let mode: 'tap' | 'charge' = 'tap';
+    let holding = false;
+    let shot: (typeof shots)[number] | null = null;
+    const scores = () => game.status().scores!.map((s) => s.value);
+    fireRally(
+      stage,
+      game,
+      frame,
+      60 * 60,
+      null,
+      (u) => {
+        if (shot) return;
+        // Wind up as the ball comes back over the middle of the roof.
+        if (mode === 'charge' && !holding && u < 0.7 && u > 0.5) {
+          pressAs(game, 'a');
+          holding = true;
+          expect(game.playerStatus!('a').button).toMatch(/⚡/);
+        }
+        if (u > 0.02) return;
+        if (mode === 'charge') releaseAs(game, 'a');
+        else {
+          pressAs(game, 'a');
+          releaseAs(game, 'a');
+        }
+        holding = false;
+        shot = { mode, said: game.status().message, frames: 0 };
+      },
+      () => {
+        if (shot && game.status().phase === 'rally') shot.frames++;
+        if (shot && game.status().phase === 'point') {
+          shots.push(shot);
+          shot = null;
+          mode = 'charge';
+        }
+        return shots.length >= 2;
+      }
+    );
+    expect(scores()).toEqual([2, 0]);
+    expect(shots.map((s) => s.mode)).toEqual(['tap', 'charge']);
+    expect(shots[0].said).toMatch(/hit!/i);
+    expect(shots[0].said).not.toMatch(/SMASH|Charged/);
+    expect(shots[1].said).toMatch(/SMASH|Charged hit/);
+    // The charged hit came second (with a lead: a shorter end zone, so a shallower hit) and still
+    // crossed the roof much quicker.
+    expect(shots[1].frames).toBeLessThan(shots[0].frames * 0.85);
+  });
+
+  it('makes a swing at nothing cost: mashing the button, or a charge let go too far from the tip, loses the point', () => {
+    seedRandom(4);
+    const stage = buildStage(sampleLayout());
+    const game = duelGame(stage);
+    const frame = new Frame(stage.pixelCount);
+    pressAs(game, 'a');
+    pressAs(game, 'b');
+    run(game, frame, 3.2);
+    const scores = () => game.status().scores!.map((s) => s.value);
+    // Mashing: a tap before the ball reaches Fire's end zone (16% of the roof) is a swing at
+    // nothing, and the button stays dead for the tap that would have hit it.
+    let early = false;
+    let late = false;
+    fireRally(
+      stage,
+      game,
+      frame,
+      60 * 30,
+      0.08,
+      (u) => {
+        if (!early && u < 0.3 && u > 0.2) {
+          pressAs(game, 'a');
+          releaseAs(game, 'a');
+          early = true;
+          expect(game.playerStatus!('a')).toMatchObject({ button: '…', message: expect.stringMatching(/nothing/) });
+        }
+        if (early && !late && u < 0.06) {
+          pressAs(game, 'a');
+          releaseAs(game, 'a');
+          late = true;
+        }
+      },
+      () => scores()[1] >= 1
+    );
+    expect(late).toBe(true);
+    expect(scores()).toEqual([0, 1]);
+    // A full charge shrinks the zone to its last quarter: let go 10% from the end (well inside
+    // the whole zone), it swings at nothing.
+    let holding = false;
+    let letGo = false;
+    fireRally(
+      stage,
+      game,
+      frame,
+      60 * 30,
+      0.08,
+      (u) => {
+        if (!holding && u < 0.7 && u > 0.5) {
+          pressAs(game, 'a');
+          holding = true;
+        }
+        if (holding && !letGo && u < 0.1) {
+          releaseAs(game, 'a');
+          letGo = true;
+        }
+      },
+      () => scores()[1] >= 2
+    );
+    expect(letGo).toBe(true);
+    expect(scores()).toEqual([0, 2]);
   });
 
   it('plays the house when one phone taps twice, and the house takes over a side that leaves', () => {
