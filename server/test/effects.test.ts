@@ -446,6 +446,41 @@ describe('3-D effects that know the yard’s objects', () => {
     expect(visited.size).toBeGreaterThanOrEqual(3);
   });
 
+  it('stardust: wisps of glitter blow with the wind, from object to object and along the roof', () => {
+    const space = stageSpace(stage, all);
+    for (const direction of ['right', 'left'] as const) {
+      // The first wisp, alone for its first seconds: where its glitter is, on average across the yard,
+      // in its first second on the yard's objects and a second and a half later.
+      const where: [number, number][] = [];
+      play('stardust', 6, (out, t) => {
+        let sx = 0;
+        let s = 0;
+        for (const i of all) {
+          const v = sum(out, i);
+          sx += v * space.x[i];
+          s += v;
+        }
+        if (s > 1) where.push([t, sx / s]);
+      }, { direction, intensity: 0 });
+      const t0 = where[0][0];
+      const mean = (from: number) => {
+        const v = where.filter(([t]) => t >= from && t < from + 1).map(([, x]) => x);
+        return v.reduce((a, b) => a + b, 0) / v.length;
+      };
+      const moved = mean(t0 + 1.5) - mean(t0);
+      expect(direction === 'right' ? moved : -moved, direction).toBeGreaterThan(0.1);
+      // Over a while, it glints on most of the yard's objects, the roof among them.
+      const touched = new Set<number>();
+      play('stardust', 12, (out) => {
+        objects.forEach((leds, o) => {
+          if (leds.some((i) => sum(out, i) > 0.6)) touched.add(o);
+        });
+      }, { direction });
+      expect(touched.size, direction).toBeGreaterThanOrEqual(3);
+      expect(touched.has(0), `${direction}: the roof`).toBe(true);
+    }
+  });
+
   it('paint fight: paint covers the yard, then rain washes it off', () => {
     let most = 0;
     let after = 1;

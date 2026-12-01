@@ -32,6 +32,19 @@ function play(layout: Layout, seq: Sequence, each: (t: number, out: Float32Array
   return stage;
 }
 
+/** Plays part of a sequence, from `from` to `to`. */
+function playPart(layout: Layout, seq: Sequence, from: number, to: number, each: (t: number, out: Float32Array) => void, dt = 1 / 30) {
+  const stage = buildStage(layout);
+  const p = new SequencePlayer(stage, layout, seq);
+  const out = new Float32Array(stage.pixelCount * 3);
+  p.seek(from);
+  while (p.time < to) {
+    p.update(dt, out, false);
+    each(p.time, out);
+  }
+  return stage;
+}
+
 const lum = (out: Float32Array, i: number) => Math.min(1, Math.max(out[i * 3], out[i * 3 + 1], out[i * 3 + 2]));
 
 describe('the serenade', () => {
@@ -120,6 +133,52 @@ describe('the serenade', () => {
       least = Math.min(least, lit / (out.length / 3));
     });
     expect(least).toBeGreaterThan(0.25);
+  });
+
+  it('casts a spell of stardust only now and then: brief wisps of white glitter from the bushes to the roof', () => {
+    const layout = yard();
+    const seq = serenade(layout);
+    const dust = seq.tracks.find((t) => t.name === 'Stardust on the wind')!;
+    expect(dust.clips.map((c) => c.effect.effect)).toEqual(['stardust', 'stardust', 'stardust']);
+    const starts = dust.clips.map((c) => c.start);
+    for (const c of dust.clips) expect(c.duration).toBeLessThanOrEqual(10);
+    // Rare: far apart, never twice in a minute.
+    for (let k = 1; k < starts.length; k++) expect(starts[k] - starts[k - 1]).toBeGreaterThan(45);
+    // The first wisps glint white (every color high at once) on the roof and on objects on the ground.
+    const glinted = new Set<string>();
+    const stage = buildStage(layout);
+    const c = dust.clips[0];
+    playPart(layout, seq, c.start, c.start + c.duration, (_t, out) => {
+      for (const f of stage.fixtures) {
+        for (let i = f.offset; i < f.offset + f.count; i++) if (Math.min(out[i * 3], out[i * 3 + 1], out[i * 3 + 2]) > 0.7) glinted.add(f.id);
+      }
+    });
+    expect(glinted.has('roof'), [...glinted].join()).toBe(true);
+    expect(glinted.size).toBeGreaterThanOrEqual(3);
+  });
+
+  it('turns the mood with canvases of color, and now and then moves briskly', () => {
+    const layout = yard();
+    const seq = serenade(layout);
+    const T = SERENADE_CHAPTERS.find((c) => c.label === 'Canvases')!.t;
+    // The yard's color, on average, at four moments: each canvas has a tone of its own.
+    const tones: number[][] = [];
+    const at = [T + 2.5, T + 8, T + 13, T + 20];
+    playPart(layout, seq, T - 1, T + 21, (t, out) => {
+      if (tones.length >= at.length || t < at[tones.length]) return;
+      const sum = [0, 0, 0];
+      for (let i = 0; i < out.length; i++) sum[i % 3] += out[i];
+      const total = sum[0] + sum[1] + sum[2];
+      tones.push(sum.map((v) => v / total));
+    });
+    expect(tones.length).toBe(4);
+    for (let k = 1; k < tones.length; k++) expect(Math.hypot(...tones[k].map((v, j) => v - tones[k - 1][j])), `canvas ${k}`).toBeGreaterThan(0.05);
+    // Brisk moments: a breeze of light that crosses the yard in two seconds, a color that runs back along the roof.
+    const bands = seq.tracks.find((t) => t.name === 'Bands of light through the yard')!;
+    expect(bands.clips.some((c) => c.duration <= 2.5)).toBe(true);
+    const walk = seq.tracks.find((t) => t.name === 'A color walks along the house')!.clips;
+    const gaps = (name: string) => walk.filter((c) => c.name === name).map((c, i, l) => (l[i + 1] ? l[i + 1].start - c.start : Infinity));
+    expect(Math.min(...gaps('Runs back'))).toBeLessThan(Math.min(...gaps('Walks right')) * 0.6);
   });
 });
 
