@@ -1216,9 +1216,9 @@ function SequenceMenu({
           role="menuitem"
           className={item}
           onClick={() => (onClose(), onSerenade())}
-          title="A slow, relaxing show of three and a half minutes, made for this yard: whole-yard 3-D pictures and every object on its own, with light that glides side to side, up and down, and from the house to the street"
+          title="A slow, relaxing show of nearly four minutes, made for this yard: whole-yard 3-D pictures, canvases of color and every object on its own, with light that glides side to side, up and down, and from the house to the street, and now and then a wisp of stardust"
         >
-          <MoonStar /> New serenade (3½ min, relaxing)
+          <MoonStar /> New serenade (4 min, relaxing)
         </button>
       ) : null}
       <button type="button" role="menuitem" className={item} onClick={() => (onClose(), onOpenFile())} title="Open a sequence saved to a file (.wledseq), with its music, as a new sequence">

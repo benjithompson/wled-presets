@@ -1,7 +1,9 @@
-// The serenade: a slow, quiet show of three and a half minutes, built for whatever yard the layout has. Where
+// The serenade: a slow, quiet show of nearly four minutes, built for whatever yard the layout has. Where
 // the showcase dances to a beat, the serenade glides: nothing flashes or strobes, every change is
 // a fade, and the light moves through the yard in all three directions — side to side, up and
-// down, and from the house out to the street and back.
+// down, and from the house out to the street and back. Now and then the calm pace quickens for a
+// moment (a color runs back along the roof, a breeze of light crosses the yard), so those who
+// watch keep waiting for more.
 //
 // It plays in chapters, each with a look of its own, and shows both sides of the lights:
 //
@@ -9,6 +11,10 @@
 //   then toward the street, a nebula rising, snow, fireflies, a flock of starlings at dusk, rings
 //   of red, green and gold. Each picture crosses into the next with a wipe that moves through the
 //   yard (to the right, up, down, to the front, to the back, diagonally, out from the middle).
+// - Canvases of color that set the mood: the night turns violet, the yard is painted blush, coral,
+//   amber and plum, a summer night deepens to midnight.
+// - Three times only, a spell: wisps of white stardust blow between the objects and along the
+//   roofline like sand in the wind, and are gone.
 // - Every object on its own: each comes alive in turn, takes a jewel color of its own, passes it
 //   to its neighbour, spins snow round a tree, carries a lantern from the house to the street.
 //
@@ -21,7 +27,7 @@ import { activeLeds, buildStage, isLine, segmentLeds, type FixtureKind, type Lay
 import { newId, type BlendMode, type SeqClip, type SeqTrack, type Sequence } from './sequence.ts';
 import { LedPlaces, type TransitionChoice } from './transitions.ts';
 
-export const SERENADE_SECONDS = 207;
+export const SERENADE_SECONDS = 229;
 
 /** The chapters, by the second they start at. */
 export const SERENADE_CHAPTERS = [
@@ -30,11 +36,12 @@ export const SERENADE_CHAPTERS = [
   { t: 38, label: 'Drifting light' },
   { t: 65, label: 'Tide' },
   { t: 87, label: 'Aurora' },
-  { t: 107, label: 'Snowfall' },
-  { t: 129, label: 'Fireflies' },
-  { t: 149, label: 'Murmuration' },
-  { t: 169, label: 'Christmas' },
-  { t: 193, label: 'Goodnight' }
+  { t: 107, label: 'Canvases' },
+  { t: 129, label: 'Snowfall' },
+  { t: 151, label: 'Fireflies' },
+  { t: 171, label: 'Murmuration' },
+  { t: 191, label: 'Christmas' },
+  { t: 215, label: 'Goodnight' }
 ] as const;
 
 const chapter = (label: (typeof SERENADE_CHAPTERS)[number]['label']) => SERENADE_CHAPTERS.find((c) => c.label === label)!.t;
@@ -222,6 +229,7 @@ const XMAS = ['#ff1a2e', '#00b84a', '#ffb428'];
  */
 export function serenade(layout: Layout, name = 'Serenade'): Sequence {
   const cast = castOf(layout);
+  const dust = new Layer('Stardust on the wind', 'lighten');
   const air = new Layer('In the air (3-D)', 'lighten');
   const bands = new Layer('Bands of light through the yard', 'normal');
   const walk = new Layer('A color walks along the house', 'normal');
@@ -232,6 +240,9 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
   /** An object's lane (none for objects past the most layers a sequence may have: they play the yard's pictures). */
   const lane = (p: Piece) => lanes.get(p.key);
   const dir = (direction: Direction) => ({ direction });
+  /** A spell, now and then: wisps of white stardust blow through the yard for a moment, and are gone. */
+  const stardust = (t: number, dur: number, direction: Direction, speed: number, name: string) =>
+    dust.add([YARD], t, dur, tint('stardust', ['#ffffff', '#fff1d0', '#d8ecff'], { brightness: 1, intensity: 0.45, size: 0.5, speed, direction }), { name, fadeIn: 1.2, fadeOut: 2 });
 
   // ----- First light (0–18): the yard wakes from dark, one object at a time, from the ground up. -----
   {
@@ -267,11 +278,14 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
       });
     }
     // The starry sky waits behind them, and shows as they go.
-    sky.picture(11, chapter('Drifting light') + 3, tint('starlight', ['#1a3cff', '#5a7dff', '#c8d8ff'], { brightness: 0.5, intensity: 0.7, speed: 0.35 }), 'Starry sky', 'fade', 3);
+    sky.picture(11, 27, tint('starlight', ['#1a3cff', '#5a7dff', '#c8d8ff'], { brightness: 0.5, intensity: 0.7, speed: 0.35 }), 'Starry sky', 'fade', 3);
   }
 
   // ----- Jewels (18–38): each object takes a jewel color of its own, then passes it on to the right. -----
+  // The night behind them turns violet, and a first wisp of stardust rises from the bushes to the roof.
   {
+    sky.picture(24, chapter('Drifting light') + 3, tint('starlight', ['#2a0a6a', '#7a3cff', '#e6d0ff'], { brightness: 0.5, intensity: 0.7, speed: 0.35 }), 'Violet night', 'wipeUp');
+    stardust(31, 8, 'right', 0.5, 'Stardust, from the bushes to the roof');
     const order = outsideIn(cast.all);
     const step = stepOf(order.length, 1, 7);
     const colorOf = new Map(order.map((p, i) => [p.key, JEWELS[i % JEWELS.length]]));
@@ -337,16 +351,22 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
     const ocean = ['#00186a', '#0060d0', '#00c8d0', '#6a3cff'];
     sky.picture(Math.min(T, sky.endsAt() - 4), T + 14, tint('wash', ocean, { brightness: 0.7, speed: 0.3, size: 0.8, intensity: 0.3, ...dir('right') }), 'Tide, across the yard', 'iris');
     sky.picture(T + 10, T + 24, tint('wash', ['#003a8a', '#00b0c8', '#7a4cff', '#00e0a8'], { brightness: 0.7, speed: 0.3, size: 0.7, intensity: 0.35, ...dir('toward') }), 'Tide, toward the street', 'wipeToward');
-    // A color walks along the roof, segment by segment, to the right and back.
+    // A color walks along the roof, segment by segment, to the right, and runs back quickly.
     const keys = cast.keys;
     const step = stepOf(keys.length, 0.9, 6.5);
+    const quick = step * 0.4;
     const colors = ['#00c8d0', '#2f7bff', '#8a5cff', '#00e0a0'];
     const path = keys.length > 1 ? [...keys, ...[...keys].reverse().slice(1)] : keys;
+    // Each step waits for the one before it; each clip reaches into the next (to cross over) but no further.
+    const gap = (i: number) => (i < keys.length - 1 ? step : quick);
+    let at = T + 2;
     path.forEach((p, i) => {
       const last = i === path.length - 1;
       const goingRight = i < keys.length;
-      walk.add([p.key], T + 2 + i * step, last ? 2 : step * 1.95, solid(colors[i % colors.length], 0.85), {
-        name: goingRight ? 'Walks right' : 'Walks back',
+      const t = at;
+      at += gap(i);
+      walk.add([p.key], t, last ? 2 : gap(i) + 0.95 * gap(i + 1), solid(colors[i % colors.length], 0.85), {
+        name: goingRight ? 'Walks right' : 'Runs back',
         ...(i === 0 ? { fadeIn: 1 } : {}),
         transitionIn: goingRight ? 'wipeRight' : 'wipeLeft',
         ...(last ? { fadeOut: 1.5 } : {})
@@ -382,7 +402,20 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
     bands.band(T + 12.5, 4.5, '#bff3ff', 0.6, 'wipeDown', 'Curtain of light, falling');
   }
 
-  // ----- Snowfall (107–129): dusk comes down from the top, snow drifts through everything, the trees swirl. -----
+  // ----- Canvases (107–129): the yard is one canvas of color, and the mood turns with it: blush, -----
+  // coral, amber, then plum as dusk comes. At the end a breeze of light crosses it, quickly, and back.
+  {
+    const T = chapter('Canvases');
+    const canvas = (colors: string[], direction: Direction) => tint('wash', colors, { brightness: 0.75, speed: 0.2, size: 1, intensity: 0.1, direction });
+    sky.picture(T - 1, T + 6.5, canvas(['#ff3f74', '#ff8fa3', '#ffb3a0'], 'up'), 'Canvas: blush', 'diagonal');
+    sky.picture(T + 4.5, T + 11, canvas(['#ff4a1a', '#ff7a45', '#ff9f6a'], 'right'), 'Canvas: coral', 'wipeToward');
+    sky.picture(T + 9, T + 16, canvas(['#ff9a1a', '#ffc04a', '#ffdf8a'], 'up'), 'Canvas: amber', 'wipeUp');
+    sky.picture(T + 14, T + 24, canvas(['#3a0a5a', '#7a1f6a', '#b8407a'], 'left'), 'Canvas: plum dusk', 'iris');
+    bands.band(T + 16.5, 2, '#fff2c8', 0.8, 'wipeRight', 'A quick breeze, left to right');
+    bands.band(T + 18.6, 2, '#ffd0e4', 0.75, 'wipeLeft', 'A quick breeze, back');
+  }
+
+  // ----- Snowfall (129–151): dusk comes down from the top, snow drifts through everything, the trees swirl. -----
   {
     const T = chapter('Snowfall');
     sky.picture(T - 2, T + 24, tint('wash', ['#06123a', '#0c2a7a', '#1a4cb0', '#0a1a50'], { brightness: 0.55, speed: 0.25, size: 0.8, intensity: 0.2, ...dir('down') }), 'Winter dusk', 'wipeDown');
@@ -418,10 +451,13 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
     });
   }
 
-  // ----- Fireflies (129–149): a lantern is carried from the house out to the street and back, among fireflies. -----
+  // ----- Fireflies (151–171): a lantern is carried from the house out to the street and back, among -----
+  // fireflies, while the summer night deepens to midnight blue. A brisk gust of stardust ends it.
   {
     const T = chapter('Fireflies');
-    sky.picture(T - 2, T + 22, tint('wash', ['#002a24', '#003c4f', '#10204a', '#062e1c'], { brightness: 0.6, speed: 0.25, size: 0.8, intensity: 0.15, ...dir('away') }), 'Summer night', 'wipeAway');
+    sky.picture(T - 2, T + 12, tint('wash', ['#002a24', '#003c4f', '#10204a', '#062e1c'], { brightness: 0.6, speed: 0.25, size: 0.8, intensity: 0.15, ...dir('away') }), 'Summer night', 'wipeAway');
+    sky.picture(T + 9, T + 22, tint('wash', ['#0a0a3a', '#1a1060', '#2a0a4a', '#06204a'], { brightness: 0.6, speed: 0.25, size: 0.8, intensity: 0.15, ...dir('right') }), 'Midnight blue', 'wipeToward');
+    stardust(T + 17, 7, 'left', 0.75, 'Stardust, a brisk gust');
     air.add([YARD], T + 0.5, 19, tint('fireflies', ['#ffd23a', '#c6ff3a', '#ffe9a0'], { brightness: 1, intensity: 0.55, size: 0.6, speed: 0.35 }), { name: 'Fireflies', fadeIn: 2, fadeOut: 2 });
     const order = backToFront(cast.all);
     const step = stepOf(order.length, 1.1, 6);
@@ -436,7 +472,7 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
     });
   }
 
-  // ----- Murmuration (149–169): a flock of starlings turns over the yard against a glowing sunset. -----
+  // ----- Murmuration (171–191): a flock of starlings turns over the yard against a glowing sunset. -----
   {
     const T = chapter('Murmuration');
     sky.picture(T - 2, T + 22, fx('murmuration', { palette: 'sunset', brightness: 0.9, speed: 0.4, intensity: 0.6 }), 'Starlings at sunset', 'diagonal');
@@ -444,7 +480,7 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
     bands.band(T + 16.2, 4, '#ffb0c8', 0.55, 'splitIn', 'Band, in from the sides');
   }
 
-  // ----- Christmas (169–193): rings of red, green and gold roll out over the bushes; the trees -----
+  // ----- Christmas (191–215): rings of red, green and gold roll out over the bushes; the trees -----
   // twinkle and the house wears candy canes; then a golden wave turns everything warm.
   {
     const T = chapter('Christmas');
@@ -463,7 +499,9 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
           : p.kind === 'bush'
             ? null
             : [tint('starlight', ['#ff9a40', '#ffc078', '#ffe0b0'], { brightness: 0.8, intensity: 0.6, speed: 0.4 }), 'Candlelight'];
-    // ----- Goodnight (193–207): front to back, each object goes out the way it came: the street first, the house last. -----
+    // ----- Goodnight (215–229): front to back, each object goes out the way it came: the street first, -----
+    // the house last; a last wisp of stardust drifts away over them.
+    stardust(chapter('Goodnight') + 3, 9, 'right', 0.45, 'Stardust, the last of the magic');
     const front = backToFront(cast.all).reverse();
     const nightStep = stepOf(front.length, 0.9, 6);
     order.forEach((p, i) => {
@@ -486,7 +524,7 @@ export function serenade(layout: Layout, name = 'Serenade'): Sequence {
     });
   }
 
-  const tracks = [air, bands, walk, ...lanes.values(), sky].filter((l) => l.clips.length).map((l) => l.track());
+  const tracks = [dust, air, bands, walk, ...lanes.values(), sky].filter((l) => l.clips.length).map((l) => l.track());
   return {
     id: '',
     name,
