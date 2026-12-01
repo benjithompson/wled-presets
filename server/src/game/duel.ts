@@ -7,8 +7,13 @@ import type { Mood } from './show.ts';
 import type { Game, GameInput, GameStatusFields } from './types.ts';
 
 // Roof Duel: Fire (the left end of the roof) against Ice (the right end). A ball of light flies
-// along the roofline; tap when it is in your end zone to send it back. The later you hit it (the
-// nearer the end), the faster it flies back: a hit at the very tip is a SMASH. The ball rolls
+// along the roofline; hit it back when it is in your end zone. The later you hit it (the nearer
+// the end), the faster it flies back. A tap hits at once, but never very hard. Hold the button to
+// charge a hit and let go to swing: the longer the charge, the harder the hit can be, but the end
+// zone shrinks toward the tip as it charges, so the swing must be timed closer and closer to the
+// end. A full charge let go at the very tip is a SMASH (no faster than the hardest hit before
+// charging came in). A swing at nothing (a tap or a let-go with the ball out of reach) leaves
+// that side's button dead for a moment, so mashing it loses the point. The ball rolls
 // over the real roof: it slows climbing to a peak and speeds up coming down. Every hit makes the
 // rally faster. Let the ball past your end and the other side scores; first to five wins.
 // A lead is a handicap: for each point a side leads by, its end zone is shorter (an eighth or
@@ -56,6 +61,16 @@ const POWER_SHOTS = 3;
 const POWER_BOOST = 1.55;
 /** How much of its end zone a side loses for each point it leads by. */
 const LEAD_SHRINK = 0.12;
+/** Seconds of holding for a full charge. */
+const CHARGE_TIME = 1;
+/** How much of the end zone a full charge takes away (from the inner end: the tip stays). */
+const CHARGE_SHRINK = 0.75;
+/** How much harder a hit at the tip flies than one at the edge of the zone: a tap, and a full charge. */
+const TAP_KICK = 0.4;
+const FULL_KICK = 0.9;
+/** Seconds a side's button does nothing after a swing at nothing, and after a hit. */
+const WHIFF_COOLDOWN = 0.8;
+const HIT_COOLDOWN = 0.3;
 /** A random number from lo to hi. */
 const between = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
 
@@ -126,10 +141,14 @@ export function duelGame(stage: Stage): Game {
   let lastHit = '';
   let lastScorer = 0;
   const lockout = [0, 0];
+  /** The last swing of each side hit nothing (it shows while the button is dead). */
+  const whiffed = [false, false];
+  /** When each side began charging a hit (null: not holding). */
+  const charging: (number | null)[] = [null, null];
   /** Where the ball was lately: a swing is judged by what the player saw. */
   const seen = new Recent<{ pos: number; vel: number }>(0.4);
   /** The house's plan for the ball coming at it: how deep to hit, or to miss. */
-  let housePlan: { depth: number; miss: boolean } | null = null;
+  let housePlan: { depth: number; miss: boolean; charge: boolean } | null = null;
   /** The power orb on the roof, and the rally seconds it has been there. */
   let orb: { pos: number; age: number } | null = null;
   /** Seconds of rally (in this match) so far, and when the next orb shows up. */
@@ -174,6 +193,13 @@ export function duelGame(stage: Stage): Game {
     const lead = Math.max(0, score[side] - score[1 - side]);
     return Math.max(6, Math.round(zone * Math.max(0.5, 1 - LEAD_SHRINK * lead)));
   }
+  /** How far a side's charge has got: 0 (not holding) to 1 (full). */
+  const chargeOf = (side: number) => {
+    const at = charging[side];
+    return at === null ? 0 : Math.min(1, (round.clock - at) / CHARGE_TIME);
+  };
+  /** The end zone a swing must catch the ball in: shorter the more it is charged. */
+  const reachOf = (side: number, charge: number) => Math.max(2, zoneOf(side) * (1 - CHARGE_SHRINK * charge));
   /** Each end zone's length as drawn: it slides to a new length rather than jumping. */
   const zoneShown = [zone, zone];
   const heading = () => (Math.sign(vel) === toward(0) ? 0 : 1);
@@ -191,6 +217,7 @@ export function duelGame(stage: Stage): Game {
     powered = false;
     rallyClock = 0;
     orbAt = between(8, 20);
+    charging[0] = charging[1] = null;
     // Both colors run in from their own ends and meet in the middle.
     show.sweep(TEAMS[0].color, { dir: 'right', amount: 0.6, duration: 1 });
     show.sweep(TEAMS[1].color, { dir: 'left', amount: 0.6, duration: 1 });
@@ -240,19 +267,29 @@ export function duelGame(stage: Stage): Game {
     return true;
   }
 
-  function hit(side: number, depth: number) {
+  /**
+   * A side hits the ball back. `depth`: how far into the end zone (0 at its inner edge, 1 at the
+   * tip); `charge`: how long the hit was charged (0 for a tap, 1 for a full charge). A tap at the
+   * tip flies at TAP_KICK, a full charge at FULL_KICK: the hardest hit there was before charging.
+   */
+  function hit(side: number, depth: number, charge: number) {
     const d = Math.max(0, Math.min(1, depth));
+    const kick = 0.8 + (TAP_KICK + (FULL_KICK - TAP_KICK) * Math.max(0, Math.min(1, charge))) * d * d;
     rally++;
     rallySpeed = Math.min(topSpeed, rallySpeed * 1.05);
     const boost = usePower(side);
-    const speed = boost ? Math.min(topSpeed * 1.6, rallySpeed * (0.8 + 0.9 * d * d) * POWER_BOOST) : Math.min(topSpeed, rallySpeed * (0.8 + 0.9 * d * d));
+    const speed = boost ? Math.min(topSpeed * 1.6, rallySpeed * kick * POWER_BOOST) : Math.min(topSpeed, rallySpeed * kick);
     vel = -toward(side) * speed;
     // A press late enough that the ball had gone past the end: bring it back on the roof.
     pos = Math.max(first, Math.min(last, pos));
     owner = side;
     housePlan = null;
-    const smash = d > 0.8;
-    lastHit = smash ? 'SMASH!' : d > 0.5 ? 'Great hit!' : 'Hit!';
+    charging[side] = null;
+    lockout[side] = round.clock + HIT_COOLDOWN;
+    whiffed[side] = false;
+    const smash = charge >= 0.5 && d > 0.8;
+    const great = !smash && (charge >= 0.3 || d > 0.5);
+    lastHit = smash ? 'SMASH!' : charge >= 0.3 ? 'Charged hit!' : d > 0.5 ? 'Great hit!' : 'Hit!';
     const c = TEAMS[side].color;
     sparks.burst(pos, smash ? [WHITE, c, mix(c, WHITE, 0.5)] : [c, mix(c, WHITE, 0.4)], smash ? 50 : 24, n * (smash ? 0.4 : 0.25), smash ? 1.2 : 0.8);
     flare[side].add(smash ? WHITE : c, smash ? 1.2 : 0.6);
@@ -261,7 +298,7 @@ export function duelGame(stage: Stage): Game {
       const p = roof.point(pos);
       waves.add(p.x, p.y, mix(c, WHITE, 0.3), { amount: 0.8 });
       rocket(side, [c, mix(c, COLORS.gold, 0.5)], 1, 'crackle');
-    } else if (d > 0.5) rocket(side, [c], 0.6);
+    } else if (great) rocket(side, [c], 0.6);
     // Every five in a rally, the rally's heat sweeps out through the yard.
     if (rally >= rallyMark + 5) {
       rallyMark = rally;
@@ -282,7 +319,8 @@ export function duelGame(stage: Stage): Game {
   }
 
   function whiff(side: number) {
-    lockout[side] = round.clock + 0.4;
+    lockout[side] = round.clock + WHIFF_COOLDOWN;
+    whiffed[side] = true;
     sparks.burst(inward(side, zoneOf(side) * 0.3), [[0.3, 0.3, 0.35]], 6, n * 0.05, 0.4);
     // A swing at nothing: a dull red shudder on that side of the house.
     const p = roof.point(endOf(side));
@@ -327,26 +365,57 @@ export function duelGame(stage: Stage): Game {
       }
     });
     trail.clear();
+    charging[0] = charging[1] = null;
     server = loser;
     round.to('point');
   }
 
   // ---------- Input ----------
 
-  function inZone(side: number, h: { pos: number; vel: number }) {
-    return Math.sign(h.vel) === toward(side) && fromEnd(side, h.pos) <= zoneOf(side);
+  function inZone(side: number, h: { pos: number; vel: number }, reach: number) {
+    return Math.sign(h.vel) === toward(side) && fromEnd(side, h.pos) <= reach;
   }
 
-  function swing(side: number) {
-    if (round.clock < lockout[side]) return;
-    if (round.phase === 'serve' && side === server && round.time > 0.3) return launch();
-    if (round.phase !== 'rally') return;
-    // Where the ball was when the player saw it; past the end counts as the deepest hit.
+  /**
+   * Where the ball was, as the player saw it, if it was within `reach` of their end (a little
+   * late still counts, and past the end counts as the tip). Undefined: out of reach.
+   */
+  function caught(side: number, reach: number) {
     const then = seen.since(round.clock - LAG)[0] ?? seen.latest;
-    const recent = seen.since(round.clock - GRACE).filter((h) => inZone(side, h));
-    const h = then && inZone(side, then) ? then : recent.at(-1);
-    if (h) return hit(side, 1 - fromEnd(side, h.pos) / zoneOf(side));
-    if (orb && overOrb()) return takeOrb(side);
+    if (then && inZone(side, then, reach)) return then;
+    return seen.since(round.clock - GRACE).filter((h) => inZone(side, h, reach)).at(-1);
+  }
+  /** How deep into the whole end zone (0 at its inner edge, 1 at the tip) a position is. */
+  const depthAt = (side: number, p: number) => 1 - fromEnd(side, p) / zoneOf(side);
+
+  /**
+   * A press: the server serves. With the ball in the end zone, a tap hits it at once; with the
+   * ball over the power orb, it takes the orb; otherwise the hit starts charging, to swing on the
+   * release. A side whose button is dead (after a swing) does nothing.
+   */
+  function press(side: number) {
+    if (round.clock < lockout[side]) return;
+    if (round.phase === 'serve' && side === server) {
+      if (round.time > 0.3) launch();
+      return;
+    }
+    if (round.phase === 'rally') {
+      const h = caught(side, zoneOf(side));
+      if (h) return hit(side, depthAt(side, h.pos), 0);
+      if (orb && overOrb()) return takeOrb(side);
+    } else if (round.phase !== 'serve') return;
+    // The other side may wind up while the serve waits.
+    charging[side] = round.clock;
+  }
+
+  /** A release: a charged hit swings, within the end zone as far as the charge has shrunk it. */
+  function letGo(side: number) {
+    if (charging[side] === null) return;
+    const charge = chargeOf(side);
+    charging[side] = null;
+    if (round.phase !== 'rally') return;
+    const h = caught(side, reachOf(side, charge));
+    if (h) return hit(side, depthAt(side, h.pos), charge);
     whiff(side);
   }
 
@@ -424,8 +493,12 @@ export function duelGame(stage: Stage): Game {
   }
 
   function input(e: GameInput) {
-    if (e.action !== 'press' || !playable) return;
+    if (!playable) return;
     const side = sideOf(e.playerId);
+    if (e.action === 'release') {
+      if (side >= 0) letGo(side);
+      return;
+    }
     if (round.phase === 'lobby') {
       if (side >= 0) {
         // A second tap with nobody else here: play the house.
@@ -449,7 +522,7 @@ export function duelGame(stage: Stage): Game {
     }
     if (side < 0) return;
     if (round.phase === 'won' && round.time > 2.5) return startMatch();
-    swing(side);
+    press(side);
   }
 
   function leave(id: string) {
@@ -457,6 +530,7 @@ export function duelGame(stage: Stage): Game {
     if (side < 0) return;
     // In a match the house takes over; in the lobby the place is free again.
     slots[side] = round.phase === 'lobby' ? { id: null, house: false } : { id: null, house: true };
+    charging[side] = null;
     if (!slots[0].id && !slots[1].id) {
       slots[0] = { id: null, house: false };
       slots[1] = { id: null, house: false };
@@ -482,15 +556,22 @@ export function duelGame(stage: Stage): Game {
     stepOrb(dt, from);
 
     const target = heading();
-    // The house plays its side.
+    // The house plays its side: as the ball comes at it, it picks how deep to hit (and whether
+    // to miss), and now and then winds up a charged hit (its end zone shrinks like a player's).
     if (!human(target) && slots[target].house) {
-      const reach = zoneOf(target);
-      if (fromEnd(target, pos) <= reach && !housePlan) {
+      if (!housePlan) {
         const behind = score[target] - score[1 - target];
         const pace = Math.abs(vel) / topSpeed;
-        housePlan = { depth: 0.2 + Math.random() * (0.55 + Math.max(0, -behind) * 0.05), miss: Math.random() < Math.min(0.45, 0.05 + rally * 0.012 + pace * 0.25) };
+        housePlan = {
+          depth: 0.2 + Math.random() * (0.55 + Math.max(0, -behind) * 0.05),
+          miss: Math.random() < Math.min(0.45, 0.05 + rally * 0.012 + pace * 0.25),
+          charge: Math.random() < 0.4
+        };
+        charging[target] = housePlan.charge ? round.clock : null;
       }
-      if (housePlan && !housePlan.miss && 1 - fromEnd(target, pos) / reach >= housePlan.depth) hit(target, 1 - fromEnd(target, pos) / reach);
+      const charge = chargeOf(target);
+      const d = depthAt(target, pos);
+      if (!housePlan.miss && fromEnd(target, pos) <= reachOf(target, charge) && d >= housePlan.depth) hit(target, d, charge);
     }
     // Past the end, with a little grace for a late press.
     const over = (pos - endOf(target)) * toward(target);
@@ -525,10 +606,21 @@ export function duelGame(stage: Stage): Game {
       const len = (zoneShown[side] += (zoneOf(side) - zoneShown[side]) * Math.min(1, dt * 3));
       const coming = round.phase === 'rally' && heading() === side ? Math.max(0, 1 - Math.max(0, fromEnd(side, pos) - len) / (span * 0.5)) : 0;
       const locked = round.clock < lockout[side];
+      // A charging side's zone shrinks toward the tip and heats toward white; full, it flickers.
+      const charge = chargeOf(side);
+      const reach = len * (1 - CHARGE_SHRINK * charge);
+      const hue = charge ? mix(c, WHITE, 0.1 + 0.2 * charge) : c;
+      const full = charge >= 1 ? 0.06 * Math.sin(round.clock * 30) : 0;
       for (let i = endOf(side); i >= 0 && i < n && fromEnd(side, i) < len; i -= toward(side)) {
-        const depth = 1 - fromEnd(side, i) / len;
+        const from = fromEnd(side, i);
+        if (from >= reach) {
+          // The part a charge has taken away: a faint ember of the zone it was.
+          yard.roofAt(i, c, 0.04);
+          continue;
+        }
+        const depth = 1 - from / len;
         const tip = depth > 0.8 ? 0.15 + 0.1 * Math.sin(round.clock * 10) : 0;
-        yard.roofAt(i, locked ? [0.3, 0.3, 0.3] : c, 0.1 + coming * 0.3 + depth * 0.06);
+        yard.roofAt(i, locked ? [0.3, 0.3, 0.3] : hue, 0.1 + coming * 0.3 + depth * 0.06 + charge * 0.08 + full);
         if (tip && !locked) yard.roofAt(i, WHITE, tip * (0.5 + coming));
       }
     }
@@ -758,7 +850,7 @@ export function duelGame(stage: Stage): Game {
         lobby: 'Tap to join! Fire plays the left end, Ice the right.',
         countdown: 'Get ready…',
         serve: `${TEAMS[server].name} serves.`,
-        rally: rally > 2 ? `${lastHit} Rally of ${rally}!` : rally ? lastHit : 'Hit it back when it reaches your end!',
+        rally: rally > 2 ? `${lastHit} Rally of ${rally}!` : rally ? lastHit : 'Tap to hit it back at your end, or hold the button to charge a harder hit.',
         point: `${TEAMS[lastScorer].name} scores! ${score[0]}–${score[1]}${score[lastScorer] > score[1 - lastScorer] && score[lastScorer] < WIN ? `. ${TEAMS[lastScorer].name}'s end zone shrinks.` : ''}`,
         won: `${TEAMS[w].name} wins ${score[w]}–${score[1 - w]}!`
       };
@@ -780,9 +872,17 @@ export function duelGame(stage: Stage): Game {
       if (round.phase === 'lobby') {
         return { you, button: 'VS HOUSE', tone: 'go', message: `You're ${team.name}: the ${end} end of the roof. Waiting for a friend to tap on their phone… or tap again to play the house.` };
       }
-      if (round.phase === 'countdown') return { you, button: '…', tone: 'wait', message: `You're ${team.name} (${end} end). Get ready…` };
-      if (round.phase === 'serve') return side === server ? { you, button: 'SERVE', tone: 'go', message: power[side] ? '⚡ Your serve, with power! Tap to launch.' : 'Your serve! Tap to launch.' } : { you, button: 'HIT!', tone: 'go' };
-      if (round.phase === 'rally') return { you, button: 'HIT!', tone: 'go' };
+      if (round.phase === 'countdown') return { you, button: '…', tone: 'wait', message: `You're ${team.name} (${end} end). Tap to hit; hold to charge a harder hit and let go as the ball reaches your end zone, which shrinks as you charge.` };
+      if (round.phase === 'serve' && side === server) return { you, button: 'SERVE', tone: 'go', message: power[side] ? '⚡ Your serve, with power! Tap to launch.' : 'Your serve! Tap to launch.' };
+      if (round.phase === 'serve' || round.phase === 'rally') {
+        if (round.clock < lockout[side]) return { you, button: '…', tone: 'wait', ...(whiffed[side] ? { message: 'Swung at nothing! Wait a moment…' } : {}) };
+        if (charging[side] !== null) {
+          // In tenths, so the status does not change every frame.
+          const charge = Math.floor(chargeOf(side) * 10) / 10;
+          return { you, button: charge >= 1 ? 'FULL ⚡' : `⚡ ${Math.round(charge * 100)}%`, tone: 'good', message: charge >= 1 ? 'Fully charged: let go right at the tip!' : 'Charging… let go when the ball is in your end zone.' };
+        }
+        return { you, button: 'HIT!', tone: 'go' };
+      }
       if (round.phase === 'won') return { you, button: round.time > 2.5 ? 'REMATCH' : '…', tone: score[side] >= WIN ? 'good' : 'bad', message: score[side] >= WIN ? `You win ${score[side]}–${score[1 - side]}!` : `${TEAMS[1 - side].name} wins this time. Rematch?` };
       return { you, button: '…', tone: 'wait' };
     }
