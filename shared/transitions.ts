@@ -12,6 +12,8 @@ export type TransitionId =
   | 'wipeLeft'
   | 'wipeUp'
   | 'wipeDown'
+  | 'wipeToward'
+  | 'wipeAway'
   | 'diagonal'
   | 'splitOut'
   | 'splitIn'
@@ -33,6 +35,8 @@ export const TRANSITIONS: { id: TransitionId; name: string; description: string 
   { id: 'wipeLeft', name: 'Wipe ←', description: 'A soft edge sweeps from right to left.' },
   { id: 'wipeUp', name: 'Wipe ↑', description: 'A soft edge rises from the ground up.' },
   { id: 'wipeDown', name: 'Wipe ↓', description: 'A soft edge comes down from the top.' },
+  { id: 'wipeToward', name: 'Wipe to the front', description: 'A soft edge moves from the house out to the street: what stands at the back first, what stands at the front last.' },
+  { id: 'wipeAway', name: 'Wipe to the back', description: 'A soft edge moves from the street back to the house: what stands at the front first, the house last.' },
   { id: 'diagonal', name: 'Diagonal wipe', description: 'A soft edge sweeps from the bottom left corner to the top right.' },
   { id: 'splitOut', name: 'Split open', description: 'Opens from the middle out to both sides, like curtains.' },
   { id: 'splitIn', name: 'Split close', description: 'Closes in from both sides to the middle.' },
@@ -87,20 +91,38 @@ export type SceneTransitionChoice = TransitionChoice | 'none';
 
 export const SCENE_TRANSITION_SECONDS = { min: 0.1, max: 10, default: 1 } as const;
 
-/** A box in the yard: [x0, x1, y0, y1], in 0..1 across the whole yard (y up). */
-export type Box = [number, number, number, number];
+/** A box in the yard: [x0, x1, y0, y1, z0, z1], in 0..1 across the whole yard (y up, z toward the street). */
+export type Box = [number, number, number, number, number, number];
 
-export const WHOLE_YARD: Box = [0, 1, 0, 1];
+export const WHOLE_YARD: Box = [0, 1, 0, 1, 0, 1];
 
-export const unionBox = (a: Box, b: Box): Box => [Math.min(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[3], b[3])];
+/** A box with nothing in it yet, to grow with growBox. */
+export const emptyBox = (): Box => [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+
+/** Grows a box to hold LED `i`. */
+export function growBox(b: Box, places: LedPlaces, i: number) {
+  const x = places.ux[i];
+  const y = places.uy[i];
+  const z = places.uz[i];
+  if (x < b[0]) b[0] = x;
+  if (x > b[1]) b[1] = x;
+  if (y < b[2]) b[2] = y;
+  if (y > b[3]) b[3] = y;
+  if (z < b[4]) b[4] = z;
+  if (z > b[5]) b[5] = z;
+}
+
+export const unionBox = (a: Box, b: Box): Box => [Math.min(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[3], b[3]), Math.min(a[4], b[4]), Math.max(a[5], b[5])];
 
 /**
- * Where each LED of a stage is, for transitions: across the whole yard (0..1, x right, y up),
- * along its own string (0 at its first LED, 1 at its last), and a random number of its own.
+ * Where each LED of a stage is, for transitions: across the whole yard (0..1, x right, y up, z
+ * from the house to the street), along its own string (0 at its first LED, 1 at its last), and a
+ * random number of its own.
  */
 export class LedPlaces {
   readonly ux: Float32Array;
   readonly uy: Float32Array;
+  readonly uz: Float32Array;
   readonly along: Float32Array;
   readonly rnd: Float32Array;
 
@@ -108,12 +130,15 @@ export class LedPlaces {
     const n = stage.pixelCount;
     this.ux = new Float32Array(n);
     this.uy = new Float32Array(n);
+    this.uz = new Float32Array(n);
     this.along = new Float32Array(n);
     this.rnd = new Float32Array(n);
     let x0 = Infinity;
     let x1 = -Infinity;
     let y0 = Infinity;
     let y1 = -Infinity;
+    let z0 = Infinity;
+    let z1 = -Infinity;
     const P = stage.positions3;
     for (let i = 0; i < n; i++) {
       if (!stage.active[i]) continue;
@@ -121,12 +146,17 @@ export class LedPlaces {
       x1 = Math.max(x1, P[i * 3]);
       y0 = Math.min(y0, -P[i * 3 + 1]);
       y1 = Math.max(y1, -P[i * 3 + 1]);
+      z0 = Math.min(z0, P[i * 3 + 2]);
+      z1 = Math.max(z1, P[i * 3 + 2]);
     }
     const W = x1 - x0 || 1;
     const H = y1 - y0 || 1;
+    const D = z1 - z0 || 1;
     for (let i = 0; i < n; i++) {
       this.ux[i] = (P[i * 3] - x0) / W;
       this.uy[i] = (-P[i * 3 + 1] - y0) / H;
+      // A yard with no depth (every LED against the house) is all at the back.
+      this.uz[i] = z1 > z0 ? (P[i * 3 + 2] - z0) / D : 0;
       this.rnd[i] = (Math.sin(i * 12.9898 + 4.1) * 43758.5453) % 1;
       if (this.rnd[i] < 0) this.rnd[i] += 1;
     }
@@ -143,6 +173,14 @@ export function transitionCoord(type: TransitionId, places: LedPlaces, i: number
   const fx = w > 1e-6 ? (ux - box[0]) / w : 0.5;
   const fy = h > 1e-6 ? (uy - box[2]) / h : 0.5;
   switch (type) {
+    case 'wipeToward':
+    case 'wipeAway': {
+      // Front to back. Where everything stands at one depth, front and back are the bottom and
+      // the top (what is lower is nearer), so the wipe still moves.
+      const d = box[5] - box[4];
+      const fz = d > 0.02 ? (places.uz[i] - box[4]) / d : 1 - fy;
+      return type === 'wipeToward' ? fz : 1 - fz;
+    }
     case 'wipeRight':
       return fx;
     case 'wipeLeft':
