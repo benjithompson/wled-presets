@@ -159,7 +159,7 @@ const EFFECT_INFO = {
   fireflies: { name: 'Fireflies', description: 'Glowing orbs wander lazily through the yard, from bush to roof, and blink on and off.', palette: 'aurora', intensity: 'Fireflies', size: 'Glow size', energy: 0.3, space: '3d' },
   stardust: {
     name: 'Stardust',
-    description: 'Now and then a wisp of glittering dust blows through the yard like sand in the wind: it rises from the bushes, curls past the trees and streams along the roofline, every grain sparkling, and leaves a trail of glitter that fades.',
+    description: 'Now and then a wisp of glittering dust drifts through the yard like sand on a slow wind: it rises from the bushes, curls past the trees and streams along the roofline, every grain a pinpoint that sparkles, and leaves a trail of glitter that twinkles as it fades.',
     palette: 'snow',
     intensity: 'Wisps',
     size: 'Grain size',
@@ -1730,10 +1730,11 @@ const fireflies: Factory = (_n, rand, noise) => {
 
 
 /**
- * Stardust: wisps of glittering dust blown through the yard like sand in the wind. Now and then
- * a wisp pours out of one spot on the side the wind comes from, and its grains ride the gusts as
- * a ribbon that curls, lifts and stretches out; each grain glints on its own and leaves a trail of
- * glitter that fades behind it. Across the yard, the wind lifts the dust from low down up to the
+ * Stardust: wisps of glittering dust drifting through the yard like sand on a slow wind. Now and
+ * then a wisp pours out of one spot on the side the wind comes from, and its grains ride the gusts
+ * as a ribbon that curls, lifts and stretches out. Each grain is a pinpoint, nearly dark, that
+ * sparkles now and then in a quick sharp glint, and leaves a trail of glitter that twinkles as it
+ * fades behind it. Across the yard, the wind lifts the dust from low down up to the
  * roofline. Seen from the street (by front-view distance), so a wisp lights whatever it passes.
  */
 const stardust: Factory = (n, rand, noise) => {
@@ -1748,41 +1749,42 @@ const stardust: Factory = (n, rand, noise) => {
     const across = dir === 'right' || dir === 'left';
     const sign = dir === 'right' || dir === 'up' ? 1 : -1;
     // Box widths a second along the wind, and the gusts: the wind rises and falls.
-    const W = 0.3;
-    const gust = 0.7 + 0.6 * clamp01(0.5 + noise.n2(t * 0.35, 3.3));
-    // A new wisp now and then, from the side the wind comes from. Across the yard, it starts low
+    const W = 0.13;
+    const gust = 0.7 + 0.6 * clamp01(0.5 + noise.n2(t * 0.2, 3.3));
+    // A new wisp now and then, on the side the wind comes from. Across the yard, it starts low
     // and the wind lifts it on its way, most of the way up to the roofline.
     due -= dt * (0.25 + 0.9 * intensity);
     while (due <= 0) {
       due += 1.2 + rand() * 1.8;
       if (wisps.length >= 3) continue;
       const u = rand();
-      const w = { left: 1.5 + rand() * 1.5, seed: rand() * 100, acc: 0 };
+      const w = { left: 2.5 + rand() * 2, seed: rand() * 100, acc: 0 };
       if (across) {
         const y = (-0.5 + 0.8 * u) * ey;
         const top = 0.45 * ey;
         // How far it climbs while it crosses the yard (in box heights a second).
         const rise = ((0.4 + 0.7 * rand()) * (top - y) * W) / (ex + 0.04);
-        wisps.push({ x: -sign * (ex / 2 + 0.02), y, rise, ...w });
-      } else wisps.push({ x: (u - 0.5) * ex, y: -sign * (ey / 2 + 0.02), rise: 0, ...w });
+        // It drifts slowly, so it may start anywhere in the upwind half: glitter soon shows.
+        wisps.push({ x: -sign * (ex / 2 + 0.02 - 0.5 * ex * rand()), y, rise, ...w });
+      } else wisps.push({ x: (u - 0.5) * ex, y: -sign * (ey / 2 + 0.02 - 0.5 * ey * rand()), rise: 0, ...w });
     }
-    const rate = 18 + 30 * intensity;
+    const rate = 9 + 15 * intensity;
     for (let k = wisps.length - 1; k >= 0; k--) {
       const w = wisps[k];
-      w.acc = Math.min(w.acc + dt * rate, 40);
+      w.acc = Math.min(w.acc + dt * rate, 20);
       // The spot it pours from wanders a little, so the ribbon waves.
-      if (across) w.y = clamp(w.y + noise.n2(w.seed, t * 0.6) * 0.3 * ey * dt, -ey / 2, ey / 2);
-      else w.x = clamp(w.x + noise.n2(w.seed, t * 0.6) * 0.3 * ex * dt, -ex / 2, ex / 2);
+      if (across) w.y = clamp(w.y + noise.n2(w.seed, t * 0.35) * 0.15 * ey * dt, -ey / 2, ey / 2);
+      else w.x = clamp(w.x + noise.n2(w.seed, t * 0.35) * 0.15 * ex * dt, -ex / 2, ex / 2);
       for (; w.acc >= 1; w.acc--) {
-        if (grains.length >= 260) continue;
+        if (grains.length >= 240) continue;
         const j = (rand() - 0.5) * 0.04;
         grains.push({
           x: w.x + (across ? (rand() - 0.5) * 0.02 : j * ex),
           y: w.y + (across ? j * ey : (rand() - 0.5) * 0.02),
           age: 0,
-          life: 3 + rand() * 3.5,
+          life: 7 + rand() * 6,
           ph: rand() * 6.28,
-          rate: 4 + rand() * 7,
+          rate: 2.5 + rand() * 5,
           c: Math.floor(rand() * 16),
           lift: rand() - 0.5,
           rise: w.rise
@@ -1791,9 +1793,10 @@ const stardust: Factory = (n, rand, noise) => {
       w.left -= dt;
       if (w.left <= 0) wisps.splice(k, 1);
     }
-    const keep = Math.exp(-dt * 2.2);
+    const keep = Math.exp(-dt * 1.6);
     for (let i = 0; i < n; i++) trail[i] *= keep;
-    const r = Math.max(space.pitch * 1.3, 0.01) * size;
+    // Grains light an LED or a few: a point of glitter rather than a glow.
+    const r = Math.max(space.pitch * 1.2, 0.01) * size;
     const inv = 1 / (r * r);
     const cut = 9 * r * r;
     const m = pal.stops.length;
@@ -1802,11 +1805,12 @@ const stardust: Factory = (n, rand, noise) => {
     for (let k = grains.length - 1; k >= 0; k--) {
       const g = grains[k];
       // The gusts swirl: grains close together move alike, so a wisp curls as one and only slowly frays.
-      const a = noise.n2(g.x * 2.4 + 7.1, g.y * 2.4 - t * 0.3);
-      const b = noise.n2(g.x * 2.4 - 3.7 - t * 0.25, g.y * 2.4 + 1.9);
+      const a = noise.n2(g.x * 2.4 + 7.1, g.y * 2.4 - t * 0.15);
+      const b = noise.n2(g.x * 2.4 - 3.7 - t * 0.12, g.y * 2.4 + 1.9);
       const along = sign * W * gust * (1 + 0.4 * a) * dt;
-      // The grains of a wisp fan out a little as they go, like sand off a dune.
-      const side = W * (1.2 * b + 0.5 * g.lift) * dt;
+      // The grains of a wisp fan out as they go, like sand off a dune (wide, for a slow wind: the
+      // glitter spreads over the objects near its path).
+      const side = 0.22 * (1.2 * b + 0.5 * g.lift) * dt;
       if (across) {
         g.x += along;
         g.y += side * ey + g.rise * gust * dt;
@@ -1820,8 +1824,8 @@ const stardust: Factory = (n, rand, noise) => {
         continue;
       }
       const glint = 0.5 + 0.5 * Math.sin(t * g.rate + g.ph);
-      // Each grain glints now and then; between glints it glows faintly.
-      const v = smooth(0, 0.2, g.age) * (1 - smooth(g.life - 0.9, g.life, g.age)) * (0.15 + 1.3 * glint ** 4);
+      // Each grain sparkles now and then in a quick sharp glint; between glints it is a faint speck.
+      const v = smooth(0, 0.4, g.age) * (1 - smooth(g.life - 1.5, g.life, g.age)) * (0.05 + 1.4 * glint ** 24);
       const c = pal.stops[g.c % m];
       for (let i = 0; i < n; i++) {
         const dx = space.x[i] - g.x;
@@ -1832,14 +1836,14 @@ const stardust: Factory = (n, rand, noise) => {
         const p = Math.exp(-d2 * inv) * v;
         addRgb(out, i * 3, WHITE, p);
         addRgb(out, i * 3, c, p * 0.4);
-        if (p * 0.6 > trail[i]) trail[i] = p * 0.6;
+        if (p * 0.4 > trail[i]) trail[i] = p * 0.4;
       }
     }
-    // The glitter left behind twinkles as it fades.
+    // The glitter left behind twinkles as it fades: each LED of it flickers on its own, in sharp sparks.
     for (let i = 0; i < n; i++) {
       if (trail[i] < 0.01) continue;
-      const tw = 0.5 + 0.5 * Math.sin(t * 7 + hash01(i, 9) * 60);
-      addRgb(out, i * 3, pal.stops[Math.floor(hash01(i, 4) * m) % m], trail[i] * (0.15 + 0.6 * tw));
+      const tw = (0.5 + 0.5 * Math.sin(t * (4 + 5 * hash01(i, 7)) + hash01(i, 9) * 60)) ** 10;
+      addRgb(out, i * 3, pal.stops[Math.floor(hash01(i, 4) * m) % m], trail[i] * (0.04 + 1.1 * tw));
     }
   };
 };
