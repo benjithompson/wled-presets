@@ -450,9 +450,9 @@ describe('3-D effects that know the yard’s objects', () => {
     const space = stageSpace(stage, all);
     for (const direction of ['right', 'left'] as const) {
       // The first wisp, alone for its first seconds: where its glitter is, on average across the yard,
-      // in its first second on the yard's objects and a second and a half later.
+      // in its first second on the yard's objects and four and a half seconds later (it drifts slowly).
       const where: [number, number][] = [];
-      play('stardust', 6, (out, t) => {
+      play('stardust', 12, (out, t) => {
         let sx = 0;
         let s = 0;
         for (const i of all) {
@@ -467,7 +467,7 @@ describe('3-D effects that know the yard’s objects', () => {
         const v = where.filter(([t]) => t >= from && t < from + 1).map(([, x]) => x);
         return v.reduce((a, b) => a + b, 0) / v.length;
       };
-      const moved = mean(t0 + 1.5) - mean(t0);
+      const moved = mean(t0 + 4.5) - mean(t0);
       expect(direction === 'right' ? moved : -moved, direction).toBeGreaterThan(0.1);
       // Over a while, it glints on most of the yard's objects, the roof among them.
       const touched = new Set<number>();
@@ -479,6 +479,27 @@ describe('3-D effects that know the yard’s objects', () => {
       expect(touched.size, direction).toBeGreaterThanOrEqual(3);
       expect(touched.has(0), `${direction}: the roof`).toBe(true);
     }
+  });
+
+  it('stardust glitters: its light comes in brief sparks, not a steady glow', () => {
+    // The light it puts out (all LEDs, all frames), and how often an LED it lights is bright.
+    // (Before v2.91.1 it was bright a quarter of the time it showed.)
+    let energy = 0;
+    let shown = 0;
+    let bright = 0;
+    play('stardust', 20, (out) => {
+      for (const i of all) {
+        const v = sum(out, i);
+        energy += v;
+        if (v > 0.03) shown++;
+        if (v > 0.6) bright++;
+      }
+    }, { intensity: 0.45 });
+    // On average the dust is faint over the yard (it was 0.12 of full white per LED)…
+    expect(energy / (20 * 30) / all.length).toBeLessThan(0.07);
+    // …and where it shows, mostly a faint speck or a fading trail: bright only in its sparks.
+    expect(bright).toBeGreaterThan(500);
+    expect(bright / shown).toBeLessThan(0.2);
   });
 
   it('paint fight: paint covers the yard, then rain washes it off', () => {
