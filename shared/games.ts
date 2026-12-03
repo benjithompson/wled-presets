@@ -1,6 +1,7 @@
 // The games on the play page: what the server runs and what the public page and play page show.
 import type { GameInfo } from './layout.ts';
 import type { PaintStroke } from './paint.ts';
+import type { SoundSample } from './sound.ts';
 
 export const GAME_CATALOG = [
   {
@@ -79,6 +80,13 @@ export const GAME_CATALOG = [
     tagline: 'Paint the house with your finger',
     description: 'For little artists: pick a color and a sparkle, then paint the lights with your finger. Fill a whole bush in one touch, or tap Surprise!',
     players: '1 player'
+  },
+  {
+    id: 'sound',
+    name: 'Sound Waves',
+    tagline: 'The yard dances to your music',
+    description: 'A music visualizer: your phone listens through its microphone, and the sound ripples out from the middle of the house in colors that climb with the volume, then breaks into glitter at the edges. Every beat sends a shockwave.',
+    players: '1 player'
   }
 ] as const satisfies readonly (GameInfo & { tagline: string })[];
 
@@ -95,4 +103,5 @@ export type PlayMessage =
   | { type: 'input'; action: 'press' | 'release'; button?: string }
   | { type: 'setting'; id: string; value: string }
   | { type: 'initials'; id: number; initials: string }
-  | ({ type: 'paint' } & PaintStroke);
+  | ({ type: 'paint' } & PaintStroke)
+  | ({ type: 'sound' } & SoundSample);

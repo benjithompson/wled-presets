@@ -4,6 +4,7 @@
 
 import { hsvBytes, scale8 } from './color.ts';
 import type { PaintPad } from './paint.ts';
+import type { SoundPad } from './sound.ts';
 import type { LineView } from './line.ts';
 import type { EffectSettings } from './effects.ts';
 import type { LightType } from './lights.ts';
@@ -2284,6 +2285,8 @@ export interface GameStatus {
   arcade?: ArcadeHud;
   /** Light Painter: the phone shows the paint box and the yard to paint on (see paint.ts). */
   paint?: PaintPad;
+  /** Sound Waves: the phone listens through its microphone (see shared/sound.ts). */
+  sound?: SoundPad;
   /** Whack-a-Mole: the phone shows the holes to whack, and the arcade's marquee (see MoleBoard). */
   moles?: MoleBoard;
   /** The last game's score made the board: the phone asks for initials. */
