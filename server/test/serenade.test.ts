@@ -1,10 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { YARD } from '../../shared/effects.ts';
 import { buildStage, sampleLayout, type Layout } from '../../shared/layout.ts';
 import { neighbours, SequencePlayer, type Sequence } from '../../shared/sequence.ts';
 import { serenade, SERENADE_CHAPTERS, SERENADE_SECONDS } from '../../shared/serenade.ts';
 import { crossFrames, LedPlaces } from '../../shared/transitions.ts';
 import { sequenceInput } from '../src/sequenceStore.ts';
+
+// The serenade names its clips with random ids, and each clip's effect takes its randomness from
+// its id: counted ids make every run play the same, so a test can't pass or fail by luck.
+let ids = 0;
+vi.mock('../../shared/sequence.ts', async (load) => ({ ...(await load<typeof import('../../shared/sequence.ts')>()), newId: (prefix: string) => `${prefix}-${++ids}` }));
+beforeEach(() => {
+  ids = 0;
+});
 
 /** A yard with depth: the roof and a window on the house, bushes against it, trees and a sunrise out toward the street. */
 function yard(): Layout {
