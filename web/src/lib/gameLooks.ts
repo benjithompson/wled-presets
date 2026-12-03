@@ -1,5 +1,5 @@
 import type { GameId } from '../../../shared/games.ts';
-import { Bomb, CircleDot, Droplets, Hammer, Layers, Music, Paintbrush, Palette, Repeat, Rocket, Swords, type LucideIcon } from 'lucide-react';
+import { AudioWaveform, Bomb, CircleDot, Droplets, Hammer, Layers, Music, Paintbrush, Palette, Repeat, Rocket, Swords, type LucideIcon } from 'lucide-react';
 
 /** Each game's icon and colors: the gradient of its icon tile, and the colors of its strip. */
 export const GAME_LOOKS: Record<GameId, { icon: LucideIcon; className: string; colors: string[] }> = {
@@ -13,6 +13,7 @@ export const GAME_LOOKS: Record<GameId, { icon: LucideIcon; className: string; c
   beads: { icon: CircleDot, className: 'from-emerald-400 via-cyan-400 to-fuchsia-500 shadow-cyan-500/30', colors: ['#34d399', '#22d3ee', '#d946ef'] },
   whack: { icon: Hammer, className: 'from-lime-400 via-fuchsia-500 to-amber-300 shadow-fuchsia-500/30', colors: ['#a3e635', '#d946ef', '#fcd34d', '#38bdf8'] },
   paint: { icon: Paintbrush, className: 'from-rose-400 via-amber-300 to-sky-400 shadow-rose-500/30', colors: ['#fb7185', '#fcd34d', '#4ade80', '#38bdf8', '#c084fc'] },
+  sound: { icon: AudioWaveform, className: 'from-indigo-500 via-fuchsia-500 to-amber-300 shadow-fuchsia-500/30', colors: ['#4338ca', '#22d3ee', '#d946ef', '#fb923c'] },
   beat: { icon: Music, className: 'from-cyan-400 via-blue-500 to-amber-300 shadow-cyan-500/30', colors: ['#22d3ee', '#3b82f6', '#fcd34d'] }
 };
 

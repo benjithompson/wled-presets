@@ -13,6 +13,7 @@ import { LineCard, OfferCard, TurnBanner, WatchBanner } from './LineParts.tsx';
 import { ArcadeWindow } from './ArcadeHud.tsx';
 import { GameScreen, GameWindow } from './GameWindow.tsx';
 import { PaintStudio } from './PaintStudio.tsx';
+import { SoundStudio } from './SoundStudio.tsx';
 import { MoleBoard, WhackWindow } from './WhackArcade.tsx';
 import { cn } from '../lib/utils.ts';
 import { AdminHeader } from './admin/AdminHeader.tsx';
@@ -236,6 +237,8 @@ export function PlayPage() {
 
               {layout && playing && status?.paint ? (
                 <PaintStudio layout={layout} getFrame={() => frame.current} status={status} send={send} banner={line ? <TurnBanner line={line} /> : null} />
+              ) : layout && playing && status?.sound ? (
+                <SoundStudio layout={layout} getFrame={() => frame.current} status={status} send={send} banner={line ? <TurnBanner line={line} /> : null} />
               ) : layout && playing && status ? (
                 <div className="flex min-h-52 flex-1 flex-col">
                   {arcade ? (
@@ -260,7 +263,7 @@ export function PlayPage() {
 
               {offer ? (
                 <OfferCard offer={offer} onPlay={() => send({ type: 'accept' })} onPass={() => send({ type: 'leaveLine' })} />
-              ) : playing && status?.paint ? null : playing ? (
+              ) : playing && (status?.paint || status?.sound) ? null : playing ? (
                 <section className="flex shrink-0 flex-col items-center justify-center gap-2 pt-2">
                   {line ? <TurnBanner line={line} /> : null}
                   {you ? (

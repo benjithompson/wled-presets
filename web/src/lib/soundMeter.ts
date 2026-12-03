@@ -1,0 +1,87 @@
+// Sound Waves on the phone: what the microphone hears, turned into what the lights need (a
+// SoundSample, see shared/sound.ts). Each part of the sound is read against what was heard
+// lately, so music played softly in a quiet room and loudly at a party both fill the scale, and
+// the hum of a quiet room stays dark.
+
+import { clamp01, smooth } from '../../../shared/color.ts';
+import type { SoundSample } from '../../../shared/sound.ts';
+
+/** The scale's span: a sound this many dB under the loudest heard lately reads 0. */
+const SPAN_DB = 18;
+/** The loudest heard lately falls back this fast (dB a second), so a softer song soon fills the scale too. */
+const PEAK_FALL = 3;
+/** The room's hum (the quietest heard lately) creeps up this fast while it is louder (dB a second)… */
+const FLOOR_RISE = 0.8;
+/** …and the scale's top stays at least this far over it, so the hum alone lights little. */
+const ABOVE_FLOOR = 12;
+/**
+ * A quiet room (dBFS): under the first, nothing reads at all, and the scale opens fully by the
+ * second, so a phone lying in a silent room leaves the lights dark however small the hum.
+ */
+const QUIET_DB = -66;
+const HEARD_DB = -54;
+
+/** One part of the sound (loudness, bass or treble) on a 0..1 scale against what it heard lately. */
+export class Gauge {
+  private peak: number | null = null;
+  private floor: number | null = null;
+
+  /** `db`: the sound now; `dt`: seconds since the last reading. */
+  read(db: number, dt: number): number {
+    if (!Number.isFinite(db)) db = -160;
+    this.floor = this.floor == null ? db : db < this.floor ? this.floor + (db - this.floor) * Math.min(1, dt / 0.15) : this.floor + FLOOR_RISE * dt;
+    this.peak = Math.max(db, this.floor + ABOVE_FLOOR, (this.peak ?? db) - PEAK_FALL * dt);
+    return clamp01(1 + (db - this.peak) / SPAN_DB) ** 1.3;
+  }
+}
+
+/** A beat (a kick in the bass) needs the bass this many dB over its recent average, and rising. */
+const BEAT_RISE_DB = 4;
+/** Beats come no closer together than this (seconds). */
+const BEAT_GAP = 0.25;
+
+/** Readings of the microphone, each a SoundSample for the lights. */
+export class SoundMeter {
+  private level = new Gauge();
+  private bass = new Gauge();
+  private treble = new Gauge();
+  private bassAverage: number | null = null;
+  private lastBass = -160;
+  private lastBeat = -Infinity;
+  private last: number | null = null;
+
+  /** The loudness, the bass and the treble now, in dB, at `t` seconds. */
+  step(levelDb: number, bassDb: number, trebleDb: number, t: number): SoundSample {
+    const dt = this.last == null ? 1 / 30 : Math.min(0.5, Math.max(0.001, t - this.last));
+    this.last = t;
+    const heard = smooth(QUIET_DB, HEARD_DB, levelDb);
+    const level = this.level.read(levelDb, dt) * heard;
+    const bass = this.bass.read(bassDb, dt) * heard;
+    const treble = this.treble.read(trebleDb, dt) * heard;
+    const b = Number.isFinite(bassDb) ? bassDb : -160;
+    const average = (this.bassAverage ??= b);
+    const beat = bass > 0.45 && b - average > BEAT_RISE_DB && b > this.lastBass + 1 && t - this.lastBeat > BEAT_GAP;
+    if (beat) this.lastBeat = t;
+    this.bassAverage = average + (b - average) * Math.min(1, dt / 0.5);
+    this.lastBass = b;
+    return { level, bass, treble, beat };
+  }
+}
+
+/** The power of a band of an analyser's frequency bins (dB each), summed, in dB. */
+export function bandDb(bins: Float32Array, sampleRate: number, fftSize: number, lowHz: number, highHz: number): number {
+  const hz = sampleRate / fftSize;
+  const from = Math.max(1, Math.floor(lowHz / hz));
+  const to = Math.min(bins.length - 1, Math.ceil(highHz / hz));
+  let power = 0;
+  for (let k = from; k <= to; k++) if (Number.isFinite(bins[k])) power += 10 ** (bins[k] / 10);
+  return power > 0 ? 10 * Math.log10(power) : -160;
+}
+
+/** The loudness of a stretch of samples (-1..1), in dB. */
+export function rmsDb(samples: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  const rms = Math.sqrt(sum / Math.max(1, samples.length));
+  return rms > 0 ? 20 * Math.log10(rms) : -160;
+}

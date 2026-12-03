@@ -1,5 +1,6 @@
 import type { GameStatus, Stage } from '../../../shared/layout.ts';
 import type { PaintStroke } from '../../../shared/paint.ts';
+import type { SoundSample } from '../../../shared/sound.ts';
 import type { Frame } from './frame.ts';
 
 export interface GameInput {
@@ -24,6 +25,8 @@ export interface Game {
   playerStatus?(playerId: string): Partial<GameStatusFields>;
   /** Light Painter: part of a stroke from a finger on the picture of the yard. */
   paint?(e: PaintStroke & { playerId: string }): void;
+  /** Sound Waves: what the player's phone heard just now. */
+  sound?(s: SoundSample): void;
   /**
    * With nobody waiting, the game ends after this long without input (default: a few minutes).
    * A painting is there to be looked at, so it stays up longer.

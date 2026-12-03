@@ -26,7 +26,9 @@ import { ricochetGame } from './ricochet.ts';
 import { sliceGame } from './slice.ts';
 import { paintGame } from './paint.ts';
 import { whackGame } from './whack.ts';
+import { soundGame } from './sound.ts';
 import { cleanStroke } from '../../../shared/paint.ts';
+import { cleanSound } from '../../../shared/sound.ts';
 import { hasEnded, showsBoard } from './round.ts';
 import type { Game, GameFactory } from './types.ts';
 
@@ -41,7 +43,8 @@ const CREATE: Record<GameId, GameFactory> = {
   beads: beadsGame,
   beat: beatGame,
   whack: whackGame,
-  paint: paintGame
+  paint: paintGame,
+  sound: soundGame
 };
 
 export const GAMES: (GameInfo & { create: GameFactory })[] = GAME_CATALOG.map(({ tagline: _, ...info }) => ({ ...info, create: CREATE[info.id] }));
@@ -505,6 +508,17 @@ export class GameHost implements FrameSource {
       this.autoStartAt = null;
       this.game.paint({ ...stroke, playerId: client.id });
       return this.sendStatus(false);
+    } else if (msg.type === 'sound') {
+      // What the phone's microphone hears (Sound Waves): many a second. Only the lights change;
+      // the status goes out with the next frame.
+      if (!theirs || !this.game.sound) return;
+      const sample = cleanSound(msg);
+      if (!sample) return;
+      this.autoStartAt = null;
+      // Music keeps the turn going; a phone left listening to a quiet room does not.
+      if (sample.level > 0.15 || sample.beat) this.lastInput = Date.now();
+      this.game.sound(sample);
+      return;
     } else if (msg.type === 'setting' && typeof msg.id === 'string' && typeof msg.value === 'string' && CONTROL_ID.test(msg.id) && CONTROL_ID.test(msg.value)) {
       if (!theirs) return;
       this.lastInput = Date.now();
