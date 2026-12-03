@@ -398,6 +398,53 @@ describe('effects on a whole device', () => {
   });
 });
 
+describe('picture effects seen from the street', () => {
+  const base = sampleLayout();
+  const front = base.fixtures[0].points;
+  // The roofline runs 10 m back along the left side of the house, then across the front.
+  const layout: Layout = { ...base, fixtures: [{ ...base.fixtures[0], points: [{ ...front[0], z: -800 }, ...front], pixels: 900 }, ...base.fixtures.slice(1)] };
+  const stage = buildStage(layout);
+  const roof = stage.fixtures[0];
+  const all = Array.from({ length: stage.pixelCount }, (_, i) => i);
+  const roofLeds = Array.from({ length: roof.count }, (_, i) => roof.offset + i);
+  const z = (i: number) => stage.positions3[i * 3 + 2];
+  const side = roofLeds.filter((i) => z(i) < -10);
+  const wall = roofLeds.filter((i) => z(i) === 0);
+
+  it('see a line that runs away from the street as a line, and the front wall as it is', () => {
+    const sp = stageSpace(stage, all);
+    const st = sp.street!;
+    const at = (s: Space, i: number) => [s.x[i], s.y[i]];
+    const length = (s: Space, a: number, b: number) => Math.hypot(at(s, a)[0] - at(s, b)[0], at(s, a)[1] - at(s, b)[1]);
+    const [back, corner] = [side[0], side[side.length - 1]];
+    // Straight on, the side is one spot; from the street, it draws in toward the middle of the house.
+    expect(length(sp, back, corner)).toBeLessThan(0.01);
+    expect(length(st, back, corner)).toBeGreaterThan(0.1);
+    expect(st.x[back]).toBeGreaterThan(st.x[corner]);
+    // The front wall keeps its shape.
+    const [a, b, c] = [wall[0], wall[Math.floor(wall.length / 2)], wall[wall.length - 1]];
+    expect(length(st, a, b) / length(st, a, c)).toBeCloseTo(length(sp, a, b) / length(sp, a, c), 4);
+    expect(st.kinds).toEqual(sp.kinds);
+  });
+
+  it('do not light such a line all at once', () => {
+    // Equalizer bars light by where an LED is in the picture: straight on, the whole side was one color.
+    const scene = new EffectScene(stage, layout, { [YARD]: { ...defaultSettings('equalizer'), brightness: 1 } });
+    const out = new Float32Array(stage.pixelCount * 3);
+    let lit = 0;
+    let same = 0;
+    for (let f = 0; f < 300; f++) {
+      scene.update(1 / 30, out);
+      const v = side.map((i) => out[i * 3] + out[i * 3 + 1] + out[i * 3 + 2]);
+      if (Math.max(...v) < 0.05) continue;
+      lit++;
+      if (Math.max(...v) - Math.min(...v) < 0.05) same++;
+    }
+    expect(lit).toBeGreaterThan(100);
+    expect(same / lit).toBeLessThan(0.05);
+  });
+});
+
 describe('3-D effects that know the yard’s objects', () => {
   const layout = sampleLayout();
   const stage = buildStage(layout);

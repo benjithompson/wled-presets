@@ -82,6 +82,13 @@ export interface EffectInfo {
   reverse?: string;
   /** 3-D: false when seeing it from above changes nothing (its directions already go every way, or it is round). */
   view?: false;
+  /**
+   * 3-D: a picture drawn as the street sees the yard (by x and y; depth counts little). From the
+   * front it plays on the yard in perspective (see Space.street), so a line that runs away from
+   * the street, back along the side of the house, shows the picture receding along it instead
+   * of lighting all at once.
+   */
+  picture?: true;
 }
 
 /** Every effect, by id, in the order the pickers list them. */
@@ -132,7 +139,7 @@ const EFFECT_INFO = {
     view: false
   },
   bonfire: { name: 'Bonfire', description: 'Fire that climbs from the ground: bushes burn, flames lick up the walls, sparks rise into the night.', palette: 'fire', intensity: 'Flame height', size: 'Flame size', energy: 0.6, space: '3d', reverse: 'Flames hang from the top' },
-  vortex: { name: 'Vortex', description: 'Spiral arms spin: around the trunk of a tree, or like a pinwheel on a flat object or the house.', palette: 'christmas', intensity: 'Arms', size: 'Twist', energy: 0.5, space: '3d', reverse: 'Spin the other way' },
+  vortex: { name: 'Vortex', description: 'Spiral arms spin: around the trunk of a tree, or like a pinwheel on a flat object or the house.', palette: 'christmas', intensity: 'Arms', size: 'Twist', energy: 0.5, space: '3d', picture: true, reverse: 'Spin the other way' },
   shockwave: {
     name: 'Shockwaves',
     description: 'Rings of light burst from random spots and roll over every light they reach.',
@@ -155,8 +162,8 @@ const EFFECT_INFO = {
     directions: ['right', 'left', 'up', 'down', 'toward', 'away'],
     view: false
   },
-  snowfall: { name: 'Snowfall', description: 'Flakes drift down past the lights; where they touch, the lights sparkle and keep a soft glow that melts away.', palette: 'snow', intensity: 'Snow', size: 'Flake size', energy: 0.25, space: '3d', reverse: 'Rise like bubbles' },
-  fireflies: { name: 'Fireflies', description: 'Glowing orbs wander lazily through the yard, from bush to roof, and blink on and off.', palette: 'aurora', intensity: 'Fireflies', size: 'Glow size', energy: 0.3, space: '3d' },
+  snowfall: { name: 'Snowfall', description: 'Flakes drift down past the lights; where they touch, the lights sparkle and keep a soft glow that melts away.', palette: 'snow', intensity: 'Snow', size: 'Flake size', energy: 0.25, space: '3d', picture: true, reverse: 'Rise like bubbles' },
+  fireflies: { name: 'Fireflies', description: 'Glowing orbs wander lazily through the yard, from bush to roof, and blink on and off.', palette: 'aurora', intensity: 'Fireflies', size: 'Glow size', energy: 0.3, space: '3d', picture: true },
   stardust: {
     name: 'Stardust',
     description: 'Now and then a wisp of glittering dust drifts through the yard like sand on a slow wind: it rises from the bushes, curls past the trees and streams along the roofline, every grain a pinpoint that sparkles, and leaves a trail of glitter that twinkles as it fades.',
@@ -166,10 +173,11 @@ const EFFECT_INFO = {
     energy: 0.35,
     space: '3d',
     directions: ['right', 'left', 'up', 'down'],
-    view: false
+    view: false,
+    picture: true
   },
   starburst: { name: 'Starburst', description: 'Fireworks in 3-D: shells rise and burst into spheres of sparks that grow, fall, crackle and fade over the house.', palette: 'party', intensity: 'Shells', size: 'Burst size', energy: 0.9, space: '3d' },
-  equalizer: { name: 'Equalizer', description: 'Bars of light bounce to a beat across the yard, like a music visualizer, with peaks that fall slowly.', palette: 'spectrum', intensity: 'Energy', size: 'Bar width', energy: 0.8, space: '3d', reverse: 'Bars hang from the top' },
+  equalizer: { name: 'Equalizer', description: 'Bars of light bounce to a beat across the yard, like a music visualizer, with peaks that fall slowly.', palette: 'spectrum', intensity: 'Energy', size: 'Bar width', energy: 0.8, space: '3d', picture: true, reverse: 'Bars hang from the top' },
   hyperspace: {
     name: 'Hyperspace',
     description: 'Stars stream out of the middle of the yard as if you fly through them. Every few seconds they stretch into streaks, and the jump ends in a white flash.',
@@ -178,17 +186,18 @@ const EFFECT_INFO = {
     size: 'Streak length',
     energy: 0.85,
     space: '3d',
-    directions: ['out', 'in']
+    directions: ['out', 'in'],
+    picture: true
   },
-  digitalrain: { name: 'Digital rain', description: 'Columns of glowing code pour down the house, each drop with a white-hot head and a flickering trail.', palette: 'matrix', intensity: 'Rain', size: 'Column width', energy: 0.55, space: '3d', reverse: 'Rain upward' },
-  tesla: { name: 'Plasma globe', description: 'Crackling tendrils of electricity reach from a glowing core out to every corner, wander, fork and flicker.', palette: 'plasma', intensity: 'Tendrils', size: 'Bolt width', energy: 0.7, space: '3d' },
-  blackhole: { name: 'Black hole', description: 'A dark hole with a burning ring of light; a tilted disk of fire swirls around it, faster near the middle, and now and then jets shoot up and down.', palette: 'fire', intensity: 'Jets', size: 'Hole size', energy: 0.45, space: '3d', reverse: 'Spin the other way' },
+  digitalrain: { name: 'Digital rain', description: 'Columns of glowing code pour down the house, each drop with a white-hot head and a flickering trail.', palette: 'matrix', intensity: 'Rain', size: 'Column width', energy: 0.55, space: '3d', picture: true, reverse: 'Rain upward' },
+  tesla: { name: 'Plasma globe', description: 'Crackling tendrils of electricity reach from a glowing core out to every corner, wander, fork and flicker.', palette: 'plasma', intensity: 'Tendrils', size: 'Bolt width', energy: 0.7, space: '3d', picture: true },
+  blackhole: { name: 'Black hole', description: 'A dark hole with a burning ring of light; a tilted disk of fire swirls around it, faster near the middle, and now and then jets shoot up and down.', palette: 'fire', intensity: 'Jets', size: 'Hole size', energy: 0.45, space: '3d', picture: true, reverse: 'Spin the other way' },
   lavalamp: { name: 'Lava lamp', description: 'Big glowing blobs rise, sink, stretch and melt into each other, all through the yard.', palette: 'lava', intensity: 'Blobs', size: 'Blob size', energy: 0.25, space: '3d' },
-  helix: { name: 'Double helix', description: 'Two strands of light twist around each other across the yard or up a tree, joined by colored rungs, with a pulse running along them.', palette: 'neon', intensity: 'Rungs', size: 'Twist length', energy: 0.45, space: '3d', reverse: 'Twist the other way' },
-  hologram: { name: 'Hologram', description: 'A wireframe cube, a diamond and a four-dimensional tesseract turn in the air over the yard, with scan lines and glitches.', palette: 'ice', intensity: 'Glitch', size: 'Line width', energy: 0.55, space: '3d' },
-  orbits: { name: 'Orbits', description: 'Comets with long tails race around a glowing nucleus on tilted orbits, like an atom, in front of and behind each other.', palette: 'party', intensity: 'Comets', size: 'Comet size', energy: 0.55, space: '3d' },
+  helix: { name: 'Double helix', description: 'Two strands of light twist around each other across the yard or up a tree, joined by colored rungs, with a pulse running along them.', palette: 'neon', intensity: 'Rungs', size: 'Twist length', energy: 0.45, space: '3d', picture: true, reverse: 'Twist the other way' },
+  hologram: { name: 'Hologram', description: 'A wireframe cube, a diamond and a four-dimensional tesseract turn in the air over the yard, with scan lines and glitches.', palette: 'ice', intensity: 'Glitch', size: 'Line width', energy: 0.55, space: '3d', picture: true },
+  orbits: { name: 'Orbits', description: 'Comets with long tails race around a glowing nucleus on tilted orbits, like an atom, in front of and behind each other.', palette: 'party', intensity: 'Comets', size: 'Comet size', energy: 0.55, space: '3d', picture: true },
   supernova: { name: 'Supernova', description: 'A star shudders and collapses, explodes in a flash, and a ragged shock wave rolls over the yard; it leaves a glowing cloud and a spinning pulsar.', palette: 'sunset', intensity: 'Afterglow', size: 'Blast size', energy: 0.9, space: '3d' },
-  kaleidoscope: { name: 'Kaleidoscope', description: 'Colors fold into mirrored wedges around the middle of the yard and keep turning, with glints along the mirrors.', palette: 'rainbow', intensity: 'Mirrors', size: 'Pattern size', energy: 0.5, space: '3d', reverse: 'Turn the other way' },
+  kaleidoscope: { name: 'Kaleidoscope', description: 'Colors fold into mirrored wedges around the middle of the yard and keep turning, with glints along the mirrors.', palette: 'rainbow', intensity: 'Mirrors', size: 'Pattern size', energy: 0.5, space: '3d', picture: true, reverse: 'Turn the other way' },
   synapse: {
     name: 'Synapses',
     description: 'The yard as a nervous system: each object glows brighter as it charges, then fires. A white-hot spark races through its lights, crosses to objects close by, jumps the gaps to the ones further off, and sets off chain reactions across the yard.',
@@ -638,7 +647,21 @@ export interface Space {
   part?: Int32Array;
   /** The kind of each object of the space. */
   kinds?: FixtureKind[];
+  /**
+   * The same LEDs as someone in the street sees them: in perspective, so what is further back
+   * draws in toward the middle of the house at eye height, and what is nearer the street spreads
+   * out. On the front wall nothing moves. A line that runs straight away from the street, which
+   * the plain front view squeezes into one spot (every LED of it the same color, so it flashes
+   * all at once), becomes a line of the picture. Picture effects play on it from the front.
+   * Left out: no real places to see (the same as the space itself).
+   */
+  street?: Space;
 }
+
+/** The eye height of someone in the street, in meters. */
+const EYE = 1.7;
+/** How far in front of the yard's front-most light they stand, in meters, at least (or the yard's width, if more). */
+const STREET = 15;
 
 /** A straight string along x: where a 3-D effect plays when it gets no positions. */
 export function lineSpace(n: number): Space {
@@ -651,8 +674,89 @@ export function lineSpace(n: number): Space {
  * The space of some stage LEDs, in a box around `box` (default: the same LEDs). With the stage's
  * objects, it also says which object each LED is on (see partsOf).
  */
-export function stageSpace(stage: Pick<Stage, 'positions3'> & { fixtures?: readonly Pick<StageFixture, 'offset' | 'count' | 'kind'>[] }, leds: ArrayLike<number>, box: ArrayLike<number> = leds): Space {
-  const P = stage.positions3;
+export function stageSpace(
+  stage: Pick<Stage, 'positions3'> & Partial<Pick<Stage, 'scale' | 'groundY'>> & { fixtures?: readonly Pick<StageFixture, 'offset' | 'count' | 'kind'>[] },
+  leds: ArrayLike<number>,
+  box: ArrayLike<number> = leds
+): Space {
+  const sp = boxSpace(stage.positions3, leds, box);
+  if (stage.fixtures?.length) {
+    // Objects follow each other in the stage: find each LED's by its stage index.
+    const fx = stage.fixtures;
+    const n = leds.length;
+    const part = new Int32Array(n);
+    const index = new Map<number, number>();
+    const kinds: FixtureKind[] = [];
+    for (let i = 0; i < n; i++) {
+      const led = leds[i];
+      let lo = 0;
+      let hi = fx.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (fx[mid].offset <= led) lo = mid;
+        else hi = mid - 1;
+      }
+      let p = index.get(lo);
+      if (p === undefined) {
+        p = kinds.length;
+        index.set(lo, p);
+        kinds.push(fx[lo].kind);
+      }
+      part[i] = p;
+    }
+    sp.part = part;
+    sp.kinds = kinds;
+  }
+  if (stage.scale && stage.groundY !== undefined && box.length) {
+    const street = boxSpace(streetPositions(stage.positions3, box, stage.scale, stage.groundY), leds, box);
+    street.part = sp.part;
+    street.kinds = sp.kinds;
+    sp.street = street;
+  }
+  return sp;
+}
+
+/**
+ * Stage positions (layout units) as seen by someone in the street (see Space.street): standing
+ * in front of the middle of `box` at eye height, in front of the yard's front-most light by
+ * STREET meters or the yard's width, whichever is more.
+ */
+function streetPositions(P: Float32Array, box: ArrayLike<number>, scale: number, groundY: number): Float32Array {
+  const count = P.length / 3;
+  let front = 0;
+  let left = Infinity;
+  let right = -Infinity;
+  for (let i = 0; i < count; i++) {
+    front = Math.max(front, P[i * 3 + 2]);
+    left = Math.min(left, P[i * 3]);
+    right = Math.max(right, P[i * 3]);
+  }
+  let bx0 = Infinity;
+  let bx1 = -Infinity;
+  for (let j = 0; j < box.length; j++) {
+    const x = P[box[j] * 3];
+    if (x < bx0) bx0 = x;
+    if (x > bx1) bx1 = x;
+  }
+  const D = front + Math.max(STREET * scale, right - left);
+  const vx = (bx0 + bx1) / 2;
+  // y runs down: the eye is above the ground.
+  const vy = groundY - EYE * scale;
+  const out = new Float32Array(P.length);
+  for (let i = 0; i < count; i++) {
+    const k = i * 3;
+    const z = P[k + 2];
+    // D - z is at least the gap in front of the front-most light.
+    const s = D / (D - z);
+    out[k] = vx + (P[k] - vx) * s;
+    out[k + 1] = vy + (P[k + 1] - vy) * s;
+    out[k + 2] = z;
+  }
+  return out;
+}
+
+/** The space of `leds` at positions P (x, y, z per stage LED, layout units), in the box around `box`. */
+function boxSpace(P: Float32Array, leds: ArrayLike<number>, box: ArrayLike<number>): Space {
   let x0 = Infinity;
   let y0 = Infinity;
   let z0 = Infinity;
@@ -685,32 +789,6 @@ export function stageSpace(stage: Pick<Stage, 'positions3'> & { fixtures?: reado
     sp.z[i] = (P[k + 2] - cz) / m;
   }
   sp.pitch = estimatePitch(sp);
-  if (stage.fixtures?.length) {
-    // Objects follow each other in the stage: find each LED's by its stage index.
-    const fx = stage.fixtures;
-    const part = new Int32Array(n);
-    const index = new Map<number, number>();
-    const kinds: FixtureKind[] = [];
-    for (let i = 0; i < n; i++) {
-      const led = leds[i];
-      let lo = 0;
-      let hi = fx.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if (fx[mid].offset <= led) lo = mid;
-        else hi = mid - 1;
-      }
-      let p = index.get(lo);
-      if (p === undefined) {
-        p = kinds.length;
-        index.set(lo, p);
-        kinds.push(fx[lo].kind);
-      }
-      part[i] = p;
-    }
-    sp.part = part;
-    sp.kinds = kinds;
-  }
   return sp;
 }
 
@@ -4786,7 +4864,7 @@ export class EffectRunner {
   private top: Space | null = null;
   private along: Float32Array | null = null;
   private alongDir: Direction | null = null;
-  private alongView: View | null = null;
+  private alongSpace: Space | null = null;
 
   constructor(effect: EffectId, n: number, seed = 1, space?: Space) {
     this.n = n;
@@ -4818,12 +4896,11 @@ export class EffectRunner {
       this.palKey = key;
     }
     const dir = effectDirection(s);
-    const view = effectView(s);
-    const space = view === 'top' ? (this.top ??= topSpace(this.space)) : this.space;
-    if (!this.along || this.alongDir !== dir || this.alongView !== view) {
+    const space = effectView(s) === 'top' ? (this.top ??= topSpace(this.space)) : effectInfo(this.effect).picture ? (this.space.street ?? this.space) : this.space;
+    if (!this.along || this.alongDir !== dir || this.alongSpace !== space) {
       this.along = directionCoord(space, dir);
       this.alongDir = dir;
-      this.alongView = view;
+      this.alongSpace = space;
     }
     const pace = paceOf(s);
     const step = Math.min(0.1, Math.max(0, dt)) * pace;
