@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import { WebSocket } from 'ws';
-import { sampleLayout } from '../../shared/layout.ts';
-import { cleanSound, volumeColor, type SoundSample } from '../../shared/sound.ts';
+import { buildStage, sampleLayout, type Layout } from '../../shared/layout.ts';
+import { cleanSound, SOUND_BANDS, volumeColor, type SoundSample } from '../../shared/sound.ts';
 import { GameHost } from '../src/game/host.ts';
 import { soundGame } from '../src/game/sound.ts';
 import { Yard } from '../src/game/kit.ts';
@@ -12,8 +12,8 @@ import { seedRandom, setup } from './harness.ts';
 afterEach(() => vi.restoreAllMocks());
 
 /** The game, and the LEDs nearest the middle of the lights and farthest from it. */
-function visualizer() {
-  const s = setup(soundGame);
+function visualizer(layout: Layout = sampleLayout()) {
+  const s = setup(soundGame, layout);
   const pos = s.stage.positions;
   const lit = Array.from(new Yard(s.stage).lit);
   const xs = lit.map((i) => pos[i * 2]);
@@ -31,7 +31,7 @@ function visualizer() {
 /** The phone keeps sending this, 30 times a second, for `seconds`, while the game runs. */
 function hear(v: ReturnType<typeof visualizer>, sample: Partial<SoundSample>, seconds: number) {
   for (let k = 0; k < Math.round(seconds * 30); k++) {
-    v.game.sound({ level: 0, bass: 0, treble: 0, beat: false, ...sample });
+    v.game.sound({ level: 0, bass: 0, treble: 0, bands: Array(SOUND_BANDS).fill(sample.level ?? 0), beat: false, ...sample });
     v.run(1 / 30);
   }
 }
@@ -120,13 +120,15 @@ describe('Sound Waves', () => {
   });
 
   it('takes only sound messages that make sense', () => {
-    const good = { level: 0.5, bass: 0.2, treble: 1, beat: true };
+    const good = { level: 0.5, bass: 0.2, treble: 1, bands: [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3], beat: true };
     expect(cleanSound(good)).toEqual(good);
     expect(cleanSound({ ...good, level: 7 })).toMatchObject({ level: 1 });
     expect(cleanSound({ ...good, beat: 'yes' })).toMatchObject({ beat: false });
     expect(cleanSound({ ...good, level: 'loud' })).toBeNull();
     expect(cleanSound({ ...good, bass: Number.NaN })).toBeNull();
     expect(cleanSound({ level: 0.5 })).toBeNull();
+    expect(cleanSound({ ...good, bands: [1, 2] })).toBeNull();
+    expect(cleanSound({ ...good, bands: [...good.bands.slice(1), 'x'] })).toBeNull();
     expect(cleanSound(null)).toBeNull();
   });
 
@@ -147,15 +149,214 @@ describe('Sound Waves', () => {
     ws.send(JSON.stringify({ type: 'start', game: 'sound' }));
     await new Promise((r) => setTimeout(r, 80));
     expect(status).toMatchObject({ game: 'sound', sound: { visual: 'ripple', hearing: false } });
-    ws.send(JSON.stringify({ type: 'sound', level: 'loud', bass: 0, treble: 0, beat: false }));
+    const bands = Array(SOUND_BANDS).fill(0.5);
+    ws.send(JSON.stringify({ type: 'sound', level: 'loud', bass: 0, treble: 0, bands, beat: false }));
     await new Promise((r) => setTimeout(r, 80));
     expect(status).toMatchObject({ sound: { hearing: false } });
-    ws.send(JSON.stringify({ type: 'sound', level: 0.8, bass: 0.5, treble: 0.3, beat: true }));
+    ws.send(JSON.stringify({ type: 'sound', level: 0.8, bass: 0.5, treble: 0.3, bands, beat: true }));
     await new Promise((r) => setTimeout(r, 150));
     expect(status).toMatchObject({ sound: { hearing: true } });
+    ws.send(JSON.stringify({ type: 'setting', id: 'visual', value: 'lasers' }));
+    ws.send(JSON.stringify({ type: 'setting', id: 'visual', value: 'disco' }));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(status).toMatchObject({ sound: { visual: 'lasers', playing: 'lasers' } });
     ws.close();
     host.stop();
     server.close();
+  });
+});
+
+/** A yard with a band: a roof of eight segments, three bushes, two trees and a sunrise. */
+function bandYard(): Layout {
+  const l = sampleLayout();
+  l.fixtures[0] = { ...l.fixtures[0], pixels: 600, points: [200, 420, 560, 700, 800, 900, 1040, 1180, 1400].map((x, i) => ({ x, y: i % 2 ? 330 : 470 })) };
+  const base = { deviceId: null, startPixel: 0, reversed: false };
+  l.fixtures.push(
+    { ...base, id: 'tree-l', name: 'Left tree', kind: 'tree', points: [{ x: 110, y: 820, z: 120 }], radius: 60, height: 300, pattern: 'spiral', turns: 8, pixels: 200 },
+    { ...base, id: 'tree-r', name: 'Right tree', kind: 'tree', points: [{ x: 1490, y: 820, z: 120 }], radius: 60, height: 300, pattern: 'spiral', turns: 8, pixels: 200 },
+    { ...base, id: 'sun', name: 'Sunrise', kind: 'semicircle', points: [{ x: 1000, y: 820, z: 200 }], radius: 110, strands: 8, pixels: 150 }
+  );
+  return l;
+}
+
+/** Music: a beat every half second, louder on it, with a spectrum that leans to the bass. */
+function groove(v: ReturnType<typeof visualizer>, seconds: number, from = 0, loud = 0.75) {
+  for (let k = 0; k < Math.round(seconds * 30); k++) {
+    const t = from + k / 30;
+    const on = t % 0.5 < 1 / 30;
+    const level = loud + (t % 0.5 < 0.1 ? 0.2 : 0) * loud;
+    v.game.sound({ level, bass: on ? 0.9 : 0.4, treble: 0.5, bands: Array.from({ length: SOUND_BANDS }, (_, b) => level * (1 - b * 0.07)), beat: on });
+    v.run(1 / 30);
+  }
+}
+
+const LOOK_IDS = ['ripple', 'spectrum', 'fountains', 'lasers', 'aurora'] as const;
+
+describe('Sound Waves looks', () => {
+  /** A look playing the groove for a few seconds, on the band's yard. */
+  function playing(look: string, seconds = 4, loud = 0.75) {
+    const v = visualizer(bandYard());
+    v.game.setting!('visual', look);
+    groove(v, seconds, 0, loud);
+    return v;
+  }
+  const lit = (v: ReturnType<typeof visualizer>) => v.ring(0, 1.01);
+  const part = (v: ReturnType<typeof visualizer>, id: string) => {
+    const f = v.stage.fixtures.find((x) => x.id === id)!;
+    return Array.from({ length: f.count }, (_, j) => f.offset + j);
+  };
+
+  it('every look lights up the yard with the music, and each one looks unlike the others', () => {
+    seedRandom(5);
+    const frames = LOOK_IDS.map((id) => {
+      const v = playing(id);
+      const all = lit(v);
+      // A fair part of the yard is lit, but not all of it flat.
+      expect(share(v.frame.data, all, 0.2), id).toBeGreaterThan(0.05);
+      expect(v.game.status()).toMatchObject({ sound: { visual: id, playing: id } });
+      return { id, data: v.frame.data.slice(), all };
+    });
+    // Each two looks differ: compare where they put their light (correlation of brightness).
+    const corr = (a: Float32Array, b: Float32Array, leds: number[]) => {
+      const x = leds.map((i) => brightness(a, i));
+      const y = leds.map((i) => brightness(b, i));
+      const mx = x.reduce((s, v) => s + v, 0) / x.length;
+      const my = y.reduce((s, v) => s + v, 0) / y.length;
+      let sxy = 0;
+      let sxx = 0;
+      let syy = 0;
+      for (let k = 0; k < x.length; k++) {
+        sxy += (x[k] - mx) * (y[k] - my);
+        sxx += (x[k] - mx) ** 2;
+        syy += (y[k] - my) ** 2;
+      }
+      return sxy / Math.sqrt(sxx * syy + 1e-12);
+    };
+    for (let a = 0; a < frames.length; a++)
+      for (let b = a + 1; b < frames.length; b++) expect(Math.abs(corr(frames[a].data, frames[b].data, frames[a].all)), `${frames[a].id} vs ${frames[b].id}`).toBeLessThan(0.6);
+  });
+
+  it('Spectrum: each object is a bar of its band, the bass in the middle, with a cap that falls back slowly', () => {
+    seedRandom(6);
+    const v = visualizer(bandYard());
+    v.game.setting!('visual', 'spectrum');
+    // Loud bass, quiet treble.
+    const sample = { level: 0.8, bass: 0.9, treble: 0.1, bands: [0.95, 0.9, 0.8, 0.6, 0.4, 0.25, 0.15, 0.1], beat: false };
+    for (let k = 0; k < 60; k++) {
+      v.game.sound(sample);
+      v.run(1 / 30);
+    }
+    const yard = new Yard(v.stage);
+    const objects = [...yard.bushes, ...yard.trees, ...yard.decor];
+    const middle = (v.stage.width || 1600) / 2;
+    const byDistance = objects.sort((a, b) => Math.abs(a.x - 800) - Math.abs(b.x - 800));
+    void middle;
+    /** How high an object is lit: the highest share of its height lit brightly. */
+    const filled = (p: (typeof objects)[number]) => {
+      let top = 0;
+      for (let j = 0; j < p.count; j++) if (brightness(v.frame.data, p.offset + j) > 0.45) top = Math.max(top, p.up[j]);
+      return top;
+    };
+    const near = filled(byDistance[0]);
+    const far = filled(byDistance[byDistance.length - 1]);
+    expect(near).toBeGreaterThan(0.7);
+    expect(far).toBeLessThan(near - 0.3);
+    // Silence: the bars drop at once, and the caps hang over them a moment.
+    for (let k = 0; k < 9; k++) {
+      v.game.sound({ ...sample, level: 0, bands: Array(SOUND_BANDS).fill(0) });
+      v.run(1 / 30);
+    }
+    expect(filled(byDistance[0])).toBeGreaterThan(0.5);
+  });
+
+  it('Fountains: a beat splashes along the roof; quiet music stays low in the objects', () => {
+    seedRandom(7);
+    const v = visualizer(bandYard());
+    v.game.setting!('visual', 'fountains');
+    const roof = part(v, v.stage.fixtures[0].id);
+    const calm = { level: 0.4, bass: 0.2, treble: 0.3, bands: Array(SOUND_BANDS).fill(0.4), beat: false };
+    let quiet = 0;
+    for (let k = 0; k < 90; k++) {
+      v.game.sound(calm);
+      v.run(1 / 30);
+      // (After Ripple, which played first, has faded out.)
+      if (k > 30) quiet = Math.max(quiet, share(v.frame.data, roof, 0.3));
+    }
+    expect(quiet).toBeLessThan(0.02);
+    v.game.sound({ ...calm, level: 1, bass: 1, beat: true });
+    let splash = 0;
+    for (let k = 0; k < 40; k++) {
+      v.game.sound(calm);
+      v.run(1 / 30);
+      splash = Math.max(splash, share(v.frame.data, roof, 0.3));
+    }
+    expect(splash).toBeGreaterThan(0.05);
+  });
+
+  it('Lasers: a new color on every beat, and a new figure every eight', () => {
+    seedRandom(8);
+    const v = visualizer(bandYard());
+    v.game.setting!('visual', 'lasers');
+    const all = lit(v);
+    /** The color of the brightest LEDs: which channel leads. */
+    const hue = () => {
+      const top = [...all].sort((a, b) => brightness(v.frame.data, b) - brightness(v.frame.data, a)).slice(0, 20);
+      return [0, 1, 2].map((c) => top.reduce((s, i) => s + v.frame.data[i * 3 + c], 0)).map((x) => x.toFixed(0)).join();
+    };
+    const colors = new Set<string>();
+    const shares: number[] = [];
+    for (let beat = 0; beat < 6; beat++) {
+      groove(v, 0.5, beat * 0.5);
+      colors.add(hue());
+      shares.push(share(v.frame.data, all, 0.3));
+    }
+    expect(colors.size).toBeGreaterThanOrEqual(4);
+    // Beams: lines through the yard, never the whole of it.
+    for (const s of shares) expect(s).toBeLessThan(0.6);
+    expect(Math.max(...shares)).toBeGreaterThan(0.04);
+  });
+
+  it('Aurora: louder music makes the curtains reach higher', () => {
+    const height = (loud: number) => {
+      seedRandom(9);
+      const v = playing('aurora', 3, loud);
+      const pos = v.stage.positions;
+      const leds = lit(v).filter((i) => brightness(v.frame.data, i) > 0.15);
+      // The upper third of the lights: the roof, where only tall curtains reach.
+      const high = lit(v).filter((i) => pos[i * 2 + 1] < v.stage.positions.reduce((m, y, k) => (k % 2 ? Math.min(m, y) : m), Infinity) + 180);
+      return { top: mean(v.frame.data, high), count: leds.length };
+    };
+    const soft = height(0.25);
+    const loud = height(1);
+    expect(loud.count).toBeGreaterThan(soft.count * 1.3);
+    expect(loud.top).toBeGreaterThan(soft.top * 1.5);
+  });
+
+  it('Mix moves on to the next look on a beat, about every half a minute', () => {
+    const v = visualizer(bandYard());
+    v.game.setting!('visual', 'mix');
+    const seen = new Set<string>();
+    for (let s = 0; s < 70; s += 2) {
+      groove(v, 2, s);
+      seen.add((v.game.status() as { sound: { playing: string } }).sound.playing);
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(3);
+    expect(v.game.status()).toMatchObject({ sound: { visual: 'mix' } });
+  });
+
+  it('every look plays a busy yard in well under a frame', () => {
+    const big = bandYard();
+    big.fixtures[0] = { ...big.fixtures[0], pixels: 1500 };
+    for (const id of LOOK_IDS) {
+      const v = visualizer(big);
+      v.game.setting!('visual', id);
+      groove(v, 1);
+      const t = performance.now();
+      groove(v, 2, 1);
+      const perFrame = (performance.now() - t) / 120;
+      expect(perFrame, id).toBeLessThan(4);
+    }
+    void buildStage;
   });
 });
 
@@ -165,7 +366,7 @@ describe('The phone’s sound meter', () => {
     const out: (SoundSample & { t: number })[] = [];
     for (let k = 0; k < Math.round(seconds * 30); k++) {
       const t = from + k / 30;
-      out.push({ ...meter.step(db(t), db(t) - 6, db(t) - 20, t), t });
+      out.push({ ...meter.step(db(t), db(t) - 6, db(t) - 20, [db(t) - 6, db(t) - 8, db(t) - 12, db(t) - 14, db(t) - 16, db(t) - 18, db(t) - 20, db(t) - 24], t), t });
     }
     return out;
   }

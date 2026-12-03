@@ -4,7 +4,7 @@
 // the hum of a quiet room stays dark.
 
 import { clamp01, smooth } from '../../../shared/color.ts';
-import type { SoundSample } from '../../../shared/sound.ts';
+import { SOUND_BANDS, type SoundSample } from '../../../shared/sound.ts';
 
 /** The scale's span: a sound this many dB under the loudest heard lately reads 0. */
 const SPAN_DB = 18;
@@ -45,26 +45,28 @@ export class SoundMeter {
   private level = new Gauge();
   private bass = new Gauge();
   private treble = new Gauge();
+  private bands = Array.from({ length: SOUND_BANDS }, () => new Gauge());
   private bassAverage: number | null = null;
   private lastBass = -160;
   private lastBeat = -Infinity;
   private last: number | null = null;
 
-  /** The loudness, the bass and the treble now, in dB, at `t` seconds. */
-  step(levelDb: number, bassDb: number, trebleDb: number, t: number): SoundSample {
+  /** The loudness, the bass, the treble and the spectrum's bands now, in dB, at `t` seconds. */
+  step(levelDb: number, bassDb: number, trebleDb: number, bandDbs: ArrayLike<number>, t: number): SoundSample {
     const dt = this.last == null ? 1 / 30 : Math.min(0.5, Math.max(0.001, t - this.last));
     this.last = t;
     const heard = smooth(QUIET_DB, HEARD_DB, levelDb);
     const level = this.level.read(levelDb, dt) * heard;
     const bass = this.bass.read(bassDb, dt) * heard;
     const treble = this.treble.read(trebleDb, dt) * heard;
+    const bands = this.bands.map((g, k) => Math.round(g.read(bandDbs[k] ?? -160, dt) * heard * 100) / 100);
     const b = Number.isFinite(bassDb) ? bassDb : -160;
     const average = (this.bassAverage ??= b);
     const beat = bass > 0.45 && b - average > BEAT_RISE_DB && b > this.lastBass + 1 && t - this.lastBeat > BEAT_GAP;
     if (beat) this.lastBeat = t;
     this.bassAverage = average + (b - average) * Math.min(1, dt / 0.5);
     this.lastBass = b;
-    return { level, bass, treble, beat };
+    return { level, bass, treble, bands, beat };
   }
 }
 

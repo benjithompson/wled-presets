@@ -1,20 +1,33 @@
 // Sound Waves: the lights as a music visualizer. The phone listens through its microphone and
 // sends what it hears, many times a second (a SoundSample); the server draws it on the yard.
 
-import { clamp01, mix, type Rgb } from './color.ts';
+import { clamp01, hsv, mix, type Rgb } from './color.ts';
 
 /** How often the phone sends what it hears. */
 export const SOUND_HZ = 30;
 
+/** The spectrum's bands, low to high: SOUND_BANDS of them, each an equal step in pitch. */
+export const SOUND_BANDS = 8;
+/** Where the lowest band starts and the highest ends (Hz). */
+export const SPECTRUM_HZ = [40, 12000] as const;
+
+/** The edges of band k (Hz). */
+export function bandEdges(k: number): [number, number] {
+  const [lo, hi] = SPECTRUM_HZ;
+  const at = (j: number) => lo * (hi / lo) ** (j / SOUND_BANDS);
+  return [at(k), at(k + 1)];
+}
+
 /**
  * What the phone heard just now, each 0..1 against what it has heard lately (so a quiet room and
- * a loud party both fill the scale): how loud, the bass and the treble, and whether a beat (a
- * kick in the bass) just landed.
+ * a loud party both fill the scale): how loud, the bass and the treble, the spectrum (SOUND_BANDS
+ * bands, low to high), and whether a beat (a kick in the bass) just landed.
  */
 export interface SoundSample {
   level: number;
   bass: number;
   treble: number;
+  bands: number[];
   beat: boolean;
 }
 
@@ -27,19 +40,36 @@ export function cleanSound(m: unknown): SoundSample | null {
   const bass = n(s.bass);
   const treble = n(s.treble);
   if (level == null || bass == null || treble == null) return null;
-  return { level, bass, treble, beat: s.beat === true };
+  if (!Array.isArray(s.bands) || s.bands.length !== SOUND_BANDS) return null;
+  const bands = s.bands.map(n);
+  if (bands.some((b) => b == null)) return null;
+  return { level, bass, treble, bands: bands as number[], beat: s.beat === true };
 }
 
 /** What the phone needs to know about the visualizer (GameStatus.sound): it shows the microphone. */
 export interface SoundPad {
-  /** The look that plays (see SOUND_VISUALS). */
-  visual: string;
+  /** The look picked (see SOUND_VISUALS), and the one that plays now (not Mix). */
+  visual: SoundVisual;
+  playing: Exclude<SoundVisual, 'mix'>;
   /** Sound came in from this game's phone in the last moment. */
   hearing: boolean;
 }
 
-/** The looks the visualizer can play. */
-export const SOUND_VISUALS = [{ id: 'ripple', name: 'Ripple' }] as const;
+/**
+ * The looks the visualizer can play, and Mix, which moves from one to the next on a beat every
+ * half a minute or so.
+ */
+export const SOUND_VISUALS = [
+  { id: 'ripple', name: 'Ripple', about: 'Waves roll out from the middle and turn to glitter' },
+  { id: 'spectrum', name: 'Spectrum', about: 'Every object is a bar of the equalizer' },
+  { id: 'fountains', name: 'Fountains', about: 'Light leaps from every object to the beat' },
+  { id: 'lasers', name: 'Lasers', about: 'A laser show that changes on every beat' },
+  { id: 'aurora', name: 'Aurora', about: 'Northern lights that dance to the music' },
+  { id: 'mix', name: 'Mix', about: 'A new look every half a minute' }
+] as const;
+
+export type SoundVisual = (typeof SOUND_VISUALS)[number]['id'];
+export const isSoundVisual = (id: string): id is SoundVisual => SOUND_VISUALS.some((v) => v.id === id);
 
 /**
  * The volume's colors, quiet to loud: deep indigo, blue, cyan, violet, magenta, orange, and a
@@ -62,3 +92,6 @@ export function volumeColor(v: number): Rgb {
   const k = Math.min(VOLUME_STOPS.length - 2, Math.floor(t));
   return mix(VOLUME_STOPS[k], VOLUME_STOPS[k + 1], t - k);
 }
+
+/** A band's color: the bass red, through orange, yellow and green, to the treble's blue. */
+export const bandColor = (k: number): Rgb => hsv((0.98 + (k / Math.max(1, SOUND_BANDS - 1)) * 0.7) % 1);

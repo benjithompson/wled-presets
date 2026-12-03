@@ -452,7 +452,7 @@ export function hashString(s: string): number {
 }
 
 /** Smooth 2-D gradient noise (Perlin), about -1..1. Space along the string is x, time is y. */
-class Noise {
+export class Noise {
   private p = new Uint8Array(512);
   constructor(rand: () => number) {
     const a = Array.from({ length: 256 }, (_, i) => i);

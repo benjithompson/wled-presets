@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { Mic, MicOff } from 'lucide-react';
+import { AudioLines, Droplets, Mic, MicOff, Shuffle, Sparkles, Waves, Zap, type LucideIcon } from 'lucide-react';
 import type { GameStatus, Layout } from '../../../shared/layout.ts';
 import { hex } from '../../../shared/color.ts';
-import { SOUND_HZ, VOLUME_STOPS, type SoundSample } from '../../../shared/sound.ts';
+import { bandColor, bandEdges, SOUND_BANDS, SOUND_HZ, SOUND_VISUALS, type SoundSample, type SoundVisual } from '../../../shared/sound.ts';
 import { bandDb, rmsDb, SoundMeter } from '../lib/soundMeter.ts';
 import type { PlayMessage } from '../yard/usePlaySocket.ts';
 import { Cabinet, GameScreen } from './GameWindow.tsx';
@@ -17,8 +17,11 @@ import { cn } from '../lib/utils.ts';
 const BASS = [35, 150] as const;
 const TREBLE = [4000, 12000] as const;
 
-/** The volume's colors, quiet to loud, as on the lights. */
-const GRADIENT = `linear-gradient(to right, ${VOLUME_STOPS.map((c) => hex(c)).join(', ')})`;
+/** The spectrum's bands (Hz), and their colors, as on the lights. */
+const BANDS = Array.from({ length: SOUND_BANDS }, (_, k) => bandEdges(k));
+const BAND_CSS = BANDS.map((_, k) => hex(bandColor(k)));
+
+const ICONS: Record<SoundVisual, LucideIcon> = { ripple: Waves, spectrum: AudioLines, fountains: Droplets, lasers: Zap, aurora: Sparkles, mix: Shuffle };
 
 type MicState = { state: 'off' } | { state: 'starting' } | { state: 'on' } | { state: 'error'; text: string };
 
@@ -78,7 +81,8 @@ function useMicrophone(heard: (s: SoundSample) => void) {
       analyser.getFloatTimeDomainData(wave);
       analyser.getFloatFrequencyData(bins);
       const rate = ctx.sampleRate;
-      const sample = meter.step(rmsDb(wave), bandDb(bins, rate, analyser.fftSize, ...BASS), bandDb(bins, rate, analyser.fftSize, ...TREBLE), performance.now() / 1000);
+      const band = (lo: number, hi: number) => bandDb(bins, rate, analyser.fftSize, lo, hi);
+      const sample = meter.step(rmsDb(wave), band(...BASS), band(...TREBLE), BANDS.map(([lo, hi]) => band(lo, hi)), performance.now() / 1000);
       heardRef.current(sample);
     }, 1000 / SOUND_HZ);
     // Keep the screen awake while listening.
@@ -135,17 +139,25 @@ export function SoundStudio({
   banner?: React.ReactNode;
 }) {
   // The meter is drawn straight into the page, many times a second, not through React.
-  const cover = useRef<HTMLDivElement>(null);
+  const bars = useRef<(HTMLDivElement | null)[]>([]);
   const dot = useRef<HTMLDivElement>(null);
   const { mic, start, stop } = useMicrophone((s) => {
     send({ type: 'sound', ...s });
-    if (cover.current) cover.current.style.transform = `scaleX(${1 - s.level})`;
+    s.bands.forEach((v, k) => {
+      const el = bars.current[k];
+      if (el) el.style.transform = `scaleY(${Math.max(0.06, v)})`;
+    });
     if (s.beat && dot.current) dot.current.animate([{ opacity: 1, transform: 'scale(1.4)' }, { opacity: 0.15, transform: 'scale(1)' }], { duration: 300, easing: 'ease-out' });
   });
   const on = mic.state === 'on';
   useEffect(() => {
-    if (!on && cover.current) cover.current.style.transform = 'scaleX(1)';
+    if (!on) for (const el of bars.current) if (el) el.style.transform = 'scaleY(0.06)';
   }, [on]);
+  const pad = status.sound;
+  const pick = (id: SoundVisual) => {
+    send({ type: 'setting', id: 'visual', value: id });
+    navigator.vibrate?.(10);
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -159,13 +171,46 @@ export function SoundStudio({
         {on ? status.message : 'Tap the microphone, then play some music near your phone.'}
       </p>
 
-      {/* What the phone hears, in the colors the lights play it in. */}
-      <div className="mx-auto flex w-full max-w-md items-center gap-3" aria-hidden>
-        <div className="relative h-3 flex-1 overflow-hidden rounded-full bg-white/10">
-          <div className="absolute inset-0 rounded-full" style={{ backgroundImage: GRADIENT }} />
-          <div ref={cover} className="absolute inset-0 origin-right bg-neutral-900 transition-transform duration-75 ease-linear" style={{ transform: 'scaleX(1)' }} />
-        </div>
-        <div ref={dot} className="size-3 rounded-full bg-white opacity-15" />
+      {/* The looks: one tap plays another on the lights. */}
+      <div role="radiogroup" aria-label="Looks" className="mx-auto grid w-full max-w-2xl grid-cols-3 gap-2 sm:grid-cols-6">
+        {SOUND_VISUALS.map((v) => {
+          const Icon = ICONS[v.id];
+          const chosen = pad?.visual === v.id;
+          const now = pad?.visual === 'mix' && pad.playing === v.id;
+          return (
+            <button
+              key={v.id}
+              type="button"
+              role="radio"
+              aria-checked={chosen}
+              title={v.about}
+              onClick={() => pick(v.id)}
+              className={cn(
+                'flex touch-manipulation flex-col items-center gap-1 rounded-2xl px-2 py-2 text-xs font-bold tracking-wide transition select-none active:scale-95',
+                chosen ? 'bg-gradient-to-b from-fuchsia-500/40 to-indigo-600/40 text-white ring-2 ring-fuchsia-300/70' : 'bg-white/5 text-white/70 ring-1 ring-white/10 hover:bg-white/10',
+                now && 'ring-2 ring-white/40'
+              )}
+            >
+              <Icon className="size-5" />
+              {v.name}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* What the phone hears: the spectrum, in the colors the lights play it in, and the beat. */}
+      <div className="mx-auto flex h-8 w-full max-w-xs items-end gap-1" aria-hidden>
+        {BAND_CSS.map((c, k) => (
+          <div
+            key={k}
+            ref={(el) => {
+              bars.current[k] = el;
+            }}
+            className="h-full flex-1 origin-bottom rounded-t-sm transition-transform duration-75 ease-linear"
+            style={{ backgroundColor: c, boxShadow: `0 0 8px ${c}`, transform: 'scaleY(0.06)' }}
+          />
+        ))}
+        <div ref={dot} className="mb-1 ml-2 size-3 shrink-0 self-center rounded-full bg-white opacity-15" />
       </div>
 
       <div className="flex shrink-0 flex-col items-center gap-2 pb-2">
