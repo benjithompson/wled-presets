@@ -3,7 +3,7 @@ import type React from 'react';
 import { AudioLines, Droplets, Mic, MicOff, Shuffle, Sparkles, Waves, Zap, type LucideIcon } from 'lucide-react';
 import type { GameStatus, Layout } from '../../../shared/layout.ts';
 import { hex } from '../../../shared/color.ts';
-import { bandColor, bandEdges, SOUND_BANDS, SOUND_HZ, SOUND_VISUALS, type SoundSample, type SoundVisual } from '../../../shared/sound.ts';
+import { bandColor, bandEdges, DEFAULT_SOUND_TUNING, SOUND_BANDS, SOUND_HZ, SOUND_VISUALS, type SoundSample, type SoundTuning, type SoundVisual } from '../../../shared/sound.ts';
 import { bandDb, rmsDb, SoundMeter } from '../lib/soundMeter.ts';
 import type { PlayMessage } from '../yard/usePlaySocket.ts';
 import { Cabinet, GameScreen } from './GameWindow.tsx';
@@ -25,12 +25,14 @@ const ICONS: Record<SoundVisual, LucideIcon> = { ripple: Waves, spectrum: AudioL
 
 type MicState = { state: 'off' } | { state: 'starting' } | { state: 'on' } | { state: 'error'; text: string };
 
-/** Listens to the microphone while on, and calls `heard` with each sample. */
-function useMicrophone(heard: (s: SoundSample) => void) {
+/** Listens to the microphone while on, and calls `heard` with each sample, read with `tuning` (it can change while listening). */
+function useMicrophone(heard: (s: SoundSample) => void, tuning: SoundTuning) {
   const [mic, setMic] = useState<MicState>({ state: 'off' });
   const stopRef = useRef<(() => void) | null>(null);
   const heardRef = useRef(heard);
   heardRef.current = heard;
+  const tuningRef = useRef(tuning);
+  tuningRef.current = tuning;
   /** False once the page left the game: a microphone allowed after that is closed at once. */
   const mounted = useRef(true);
 
@@ -82,6 +84,7 @@ function useMicrophone(heard: (s: SoundSample) => void) {
       analyser.getFloatFrequencyData(bins);
       const rate = ctx.sampleRate;
       const band = (lo: number, hi: number) => bandDb(bins, rate, analyser.fftSize, lo, hi);
+      meter.tuning = tuningRef.current;
       const sample = meter.step(rmsDb(wave), band(...BASS), band(...TREBLE), BANDS.map(([lo, hi]) => band(lo, hi)), performance.now() / 1000);
       heardRef.current(sample);
     }, 1000 / SOUND_HZ);
@@ -148,7 +151,7 @@ export function SoundStudio({
       if (el) el.style.transform = `scaleY(${Math.max(0.06, v)})`;
     });
     if (s.beat && dot.current) dot.current.animate([{ opacity: 1, transform: 'scale(1.4)' }, { opacity: 0.15, transform: 'scale(1)' }], { duration: 300, easing: 'ease-out' });
-  });
+  }, status.sound?.tuning ?? DEFAULT_SOUND_TUNING);
   const on = mic.state === 'on';
   useEffect(() => {
     if (!on) for (const el of bars.current) if (el) el.style.transform = 'scaleY(0.06)';

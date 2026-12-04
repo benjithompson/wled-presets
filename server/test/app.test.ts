@@ -683,6 +683,21 @@ describe('hidden games', () => {
   });
 });
 
+describe('Sound Waves volume', () => {
+  it('saves how the volume counts, sensible values only', async () => {
+    expect((await t.call('PUT', '/api/admin/games/sound', { auto: true, sensitivity: 40 })).status).toBe(401);
+    await login();
+    expect((await t.call('GET', '/api/admin/games/sound')).json).toEqual({ auto: false, sensitivity: 40 });
+    const r = await t.call('PUT', '/api/admin/games/sound', { auto: true, sensitivity: 70 });
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ auto: true, sensitivity: 70 });
+    expect((await t.call('GET', '/api/admin/games/sound')).json).toEqual({ auto: true, sensitivity: 70 });
+    expect((await t.call('PUT', '/api/admin/games/sound', { auto: false, sensitivity: 140 })).status).toBe(400);
+    expect((await t.call('PUT', '/api/admin/games/sound', { sensitivity: 20 })).status).toBe(400);
+    await t.call('PUT', '/api/admin/games/sound', { auto: false, sensitivity: 40 });
+  });
+});
+
 describe("a device's WLED settings", () => {
   it('reads them, changes only what changed, and says what the device did not take', async () => {
     const m = await startMockWled(0, 'Porch', 100);

@@ -21,6 +21,7 @@ import { useInFront } from '../../lib/useInFront.ts';
 import { useLightsPreview } from '../../lib/useLightsPreview.ts';
 import { YardView } from '../../yard/YardView.tsx';
 import { LineCard } from './LineCard.tsx';
+import { SoundCard } from './SoundCard.tsx';
 
 const AREA = ['admin', 'game-area'];
 const HIDDEN = ['admin', 'hidden-games'];
@@ -212,6 +213,7 @@ export function GamesPage() {
       ) : tab === 'games' ? (
         <TabPanel id={tab}>
           <GameList hidden={hidden} onHide={(ids) => setHidden.mutate(ids)} area={area} fixtures={fixtures} game={game} onChoose={chooseFor} />
+          <SoundCard />
         </TabPanel>
       ) : isLoading ? (
         <Card className="grid place-items-center py-16">

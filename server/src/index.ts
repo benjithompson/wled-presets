@@ -10,7 +10,7 @@ import { discoverWled } from './discovery.ts';
 import { Bus } from './events.ts';
 import { Lights } from './lights.ts';
 import { addReadyScenes } from './readyScenes.ts';
-import { migrateV1Settings, readGameArea, readHiddenGames, readLineSettings, readSettings } from './settings.ts';
+import { migrateV1Settings, readGameArea, readHiddenGames, readLineSettings, readSettings, readSoundTuning } from './settings.ts';
 import { admitUpgrade, upgradeVisitor, visitorLabel, visitorTag } from './visitor.ts';
 import type { Server } from 'node:http';
 import { GameHost } from './game/host.ts';
@@ -97,6 +97,7 @@ host.activity = (who, message, details) => {
 };
 host.setGameArea(readGameArea(db));
 host.setHiddenGames(readHiddenGames(db));
+host.setSoundTuning(readSoundTuning(db));
 // One turn at a time with the lights: everyone else waits in line.
 host.line.configure(readLineSettings(db));
 // Scenes with effects: the game host draws them and sends them to the lights.
