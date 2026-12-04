@@ -687,11 +687,17 @@ export function stageSpace(
   leds: ArrayLike<number>,
   box: ArrayLike<number> = leds
 ): Space {
-  // In the camera's frame (Stage.camera): right, up and toward the camera are as the front view
-  // shows them, so an effect that runs left to right runs across the picture.
+  // As the camera sees the yard (Stage.camera): right, up and toward the camera are as the front
+  // view shows them, so an effect that runs left to right runs across the picture. In
+  // perspective, x and y are where each LED is in the camera's picture (a laser's line across
+  // the picture lights what the picture shows on that line, near or far) and z how near it is;
+  // straight on (isometric), the yard turned into the camera's frame.
   const cam = stage.camera;
   const pivot = { x: (stage.width ?? 0) / 2, y: stage.groundY ?? 0 };
-  const sp = boxSpace(cam ? framePositions(stage.positions3, cameraBasis(cam), pivot) : stage.positions3, leds, box);
+  const known = stage.scale && stage.groundY !== undefined && box.length;
+  const seen = known ? { scale: stage.scale!, groundY: stage.groundY!, width: stage.width ?? 0, height: stage.height ?? stage.groundY!, camera: cam } : null;
+  const persp = cam?.projection === 'perspective' && !!seen;
+  const sp = boxSpace(persp ? streetPositions(stage.positions3, box, seen!) : cam ? framePositions(stage.positions3, cameraBasis(cam), pivot) : stage.positions3, leds, box);
   if (stage.fixtures?.length) {
     // Objects follow each other in the stage: find each LED's by its stage index.
     const fx = stage.fixtures;
@@ -719,14 +725,15 @@ export function stageSpace(
     sp.part = part;
     sp.kinds = kinds;
   }
-  if (stage.scale && stage.groundY !== undefined && box.length) {
-    const street = boxSpace(streetPositions(stage.positions3, box, { scale: stage.scale, groundY: stage.groundY, width: stage.width ?? 0, height: stage.height ?? stage.groundY, camera: stage.camera }), leds, box);
+  // In perspective the space is already the picture; straight on, picture effects get the street's.
+  if (seen && !persp) {
+    const street = boxSpace(streetPositions(stage.positions3, box, seen), leds, box);
     street.part = sp.part;
     street.kinds = sp.kinds;
     sp.street = street;
   }
-  if (cam && (cam.pitch || cam.roll)) {
-    // From above: turned with the camera, but the ground stays level.
+  if (cam && (cam.pitch || cam.roll || persp)) {
+    // From above: turned with the camera, but the ground stays level (and true to size).
     const ground = boxSpace(framePositions(stage.positions3, cameraBasis({ yaw: cam.yaw, pitch: 0 }), pivot), leds, box);
     ground.part = sp.part;
     ground.kinds = sp.kinds;

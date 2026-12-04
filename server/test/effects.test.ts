@@ -432,7 +432,9 @@ describe('picture effects seen from the street', () => {
   it('look from where the front view looks: its angle and distance turn the picture', () => {
     const view = { yaw: 30, pitch: 10, distance: 1400 };
     const turned = buildStage({ ...layout, frontView: view });
-    const st = stageSpace(turned, all).street!;
+    const turnedSpace = stageSpace(turned, all);
+    // In perspective, the space itself is the picture.
+    const st = turnedSpace.street ?? turnedSpace;
     const cam = frontCamera({ ...layout, frontView: view })!;
     // The same picture as the front view shows (up to its size and place): compare shapes.
     const pick = [side[0], side[side.length - 1], wall[0], wall[Math.floor(wall.length / 2)], wall[wall.length - 1]];
@@ -441,7 +443,8 @@ describe('picture effects seen from the street', () => {
     const e = (k: number, j: number) => Math.hypot(seen[k].u - seen[j].u, seen[k].v - seen[j].v);
     for (const [k, j] of [[0, 1], [1, 3], [2, 4], [0, 4]]) expect(d(k, j) / d(2, 4)).toBeCloseTo(e(k, j) / e(2, 4), 3);
     // The shift only moves the picture: the effects see the same.
-    const shifted = stageSpace(buildStage({ ...layout, frontView: { ...view, shift: -300 } }), all).street!;
+    const shiftedSpace = stageSpace(buildStage({ ...layout, frontView: { ...view, shift: -300 } }), all);
+    const shifted = shiftedSpace.street ?? shiftedSpace;
     shifted.x.forEach((x, i) => expect(x).toBeCloseTo(st.x[i], 5));
     // Isometric, straight on: as with no camera.
     const iso = stageSpace(buildStage({ ...layout, camera: plainCamera(layout, 136, 1200) }), all).street!;
@@ -473,6 +476,28 @@ describe('picture effects seen from the street', () => {
     const pair = roofLeds.flatMap((a) => roofLeds.filter((b) => b !== a && Math.abs(u(a) - u(b)) < 0.5 && Math.abs(stage.positions3[a * 3 + 2] - stage.positions3[b * 3 + 2]) > 100).map((b) => [a, b]))[0];
     expect(pair).toBeDefined();
     rgb(seen, pair[0]).forEach((c, k) => expect(c).toBeCloseTo(rgb(seen, pair[1])[k], 1));
+  });
+
+  it('in perspective, a laser’s line across the picture lights what the picture shows on it, near or far', () => {
+    const camera = { ...plainCamera(layout, 136, 1200), projection: 'perspective' as const, fov: 60, yaw: 30, pitch: 6 };
+    const turned = buildStage({ ...layout, camera });
+    const cam = frontCamera({ ...layout, camera })!;
+    const u = (i: number) => project(cam, stage.positions3[i * 3], stage.positions3[i * 3 + 1], stage.positions3[i * 3 + 2]).u;
+    const scene = new EffectScene(turned, layout, { [YARD]: { ...defaultSettings('scanner'), brightness: 1, direction: 'right' as const } });
+    const out = new Float32Array(turned.pixelCount * 3);
+    const lum = (i: number) => out[i * 3] + out[i * 3 + 1] + out[i * 3 + 2];
+    const roofLeds = side.concat(wall);
+    let checked = 0;
+    for (let f = 0; f < 90; f++) {
+      scene.update(1 / 30, out);
+      // The beam: the brightest roof LED now. Others the camera sees at the same place across the picture are lit too, whatever their depth.
+      const head = roofLeds.reduce((a, b) => (lum(b) > lum(a) ? b : a));
+      if (lum(head) < 1) continue;
+      const same = roofLeds.filter((i) => Math.abs(u(i) - u(head)) < 2 && Math.abs(stage.positions3[i * 3 + 2] - stage.positions3[head * 3 + 2]) > 100);
+      for (const i of same) expect(lum(i)).toBeGreaterThan(lum(head) * 0.5);
+      checked += same.length;
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 
   it('do not light such a line all at once', () => {
