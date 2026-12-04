@@ -19,9 +19,10 @@ export function bandEdges(k: number): [number, number] {
 }
 
 /**
- * What the phone heard just now, each 0..1 against what it has heard lately (so a quiet room and
- * a loud party both fill the scale): how loud, the bass and the treble, the spectrum (SOUND_BANDS
- * bands, low to high), and whether a beat (a kick in the bass) just landed.
+ * What the phone heard just now, each 0..1: against what it has heard lately, and scaled by how
+ * loud it really is (soft sound stays low, loud music fills the scale): how loud, the bass and
+ * the treble, the spectrum (SOUND_BANDS bands, low to high), and whether a beat (a kick in the
+ * bass) just landed.
  */
 export interface SoundSample {
   level: number;
