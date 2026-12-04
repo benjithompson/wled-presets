@@ -4,6 +4,7 @@ import { Heart, Star } from 'lucide-react';
 import type { GameStatus, Layout } from '../../../shared/layout.ts';
 import { YardView } from '../yard/YardView.tsx';
 import { coverBox, ledBox } from '../yard/views.ts';
+import { isometricLayout } from '../yard/frontCamera.ts';
 import { cn } from '../lib/utils.ts';
 
 // The game window on the Play page: the yard as the screen of an arcade cabinet, with the game's
@@ -14,9 +15,11 @@ import { cn } from '../lib/utils.ts';
 
 /**
  * The cabinet's screen: the yard, zoomed in on its lights as far as they all still fit, filling
- * whatever room it is given.
+ * whatever room it is given. It is seen isometric (see isometricLayout), so the roof is easy to
+ * see straight on.
  */
-export function GameScreen({ layout, getFrame }: { layout: Layout; getFrame: () => Uint8Array | null }) {
+export function GameScreen({ layout: yard, getFrame }: { layout: Layout; getFrame: () => Uint8Array | null }) {
+  const layout = useMemo(() => isometricLayout(yard), [yard]);
   const ref = useRef<HTMLDivElement>(null);
   const [shape, setShape] = useState(0);
   useEffect(() => {
