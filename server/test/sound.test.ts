@@ -378,7 +378,7 @@ describe('The phone’s sound meter', () => {
     expect(room.some((s) => s.beat)).toBe(false);
   });
 
-  it('fills the scale with music, soft or loud, and finds its beats', () => {
+  it('fills the scale with music played up, and finds its beats', () => {
     // A kick twice a second (120 bpm): 10 dB over the music for a tenth of a second.
     const song = (base: number) => (t: number) => base + (t % 0.5 < 0.1 ? 10 : 0);
     for (const base of [-45, -20]) {
@@ -396,6 +396,26 @@ describe('The phone’s sound meter', () => {
       expect(beats.length).toBeLessThanOrEqual(17);
       expect(beats.every((s) => s.t % 0.5 < 0.1)).toBe(true);
     }
+  });
+
+  it('moves the lights less when the sound is soft', () => {
+    const kick = (t: number) => (t % 0.5 < 0.1 ? 10 : 0);
+    const kicks = (base: number) => {
+      const meter = new SoundMeter();
+      const heard = listen(meter, 10, (t) => base + kick(t)).slice(30 * 4);
+      return Math.max(...heard.filter((s) => s.t % 0.5 < 0.1).map((s) => s.level));
+    };
+    const loud = kicks(-30);
+    // The same song, played softly: the scale does not stretch to fill it.
+    expect(loud).toBeGreaterThan(0.8);
+    expect(kicks(-58)).toBeLessThan(0.6);
+    expect(kicks(-58)).toBeLessThan(kicks(-45));
+    expect(kicks(-45)).toBeLessThan(loud);
+    // Talking in a quiet room: syllables come and go, a little over the hum. The lights stir, no more.
+    const meter = new SoundMeter();
+    const talk = listen(meter, 10, (t) => -62 + 8 * Math.max(0, Math.sin(t * 9) * Math.sin(t * 1.3)));
+    expect(Math.max(...talk.slice(30).map((s) => s.level))).toBeLessThan(0.2);
+    expect(talk.some((s) => s.beat)).toBe(false);
   });
 
   it('follows a song that gets softer', () => {

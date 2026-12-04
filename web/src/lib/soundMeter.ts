@@ -1,7 +1,8 @@
 // Sound Waves on the phone: what the microphone hears, turned into what the lights need (a
 // SoundSample, see shared/sound.ts). Each part of the sound is read against what was heard
-// lately, so music played softly in a quiet room and loudly at a party both fill the scale, and
-// the hum of a quiet room stays dark.
+// lately, so the music's rises and falls fill the scale whatever the phone's microphone, and then
+// scaled by how loud the sound really is: soft music or talking moves the lights a little, music
+// played loud moves them fully, and the hum of a quiet room stays dark.
 
 import { clamp01, smooth } from '../../../shared/color.ts';
 import { SOUND_BANDS, type SoundSample } from '../../../shared/sound.ts';
@@ -15,11 +16,13 @@ const FLOOR_RISE = 0.8;
 /** …and the scale's top stays at least this far over it, so the hum alone lights little. */
 const ABOVE_FLOOR = 12;
 /**
- * A quiet room (dBFS): under the first, nothing reads at all, and the scale opens fully by the
- * second, so a phone lying in a silent room leaves the lights dark however small the hum.
+ * How loud the sound really is (dBFS, the microphone's own level): under the first (a quiet
+ * room), nothing reads at all, so a phone lying in a silent room leaves the lights dark however
+ * small the hum; the scale opens gradually with the volume, and fully by the second (music played
+ * loud). So the scale never stretches soft sound to fill it.
  */
 const QUIET_DB = -66;
-const HEARD_DB = -54;
+const LOUD_DB = -32;
 
 /** One part of the sound (loudness, bass or treble) on a 0..1 scale against what it heard lately. */
 export class Gauge {
@@ -55,7 +58,7 @@ export class SoundMeter {
   step(levelDb: number, bassDb: number, trebleDb: number, bandDbs: ArrayLike<number>, t: number): SoundSample {
     const dt = this.last == null ? 1 / 30 : Math.min(0.5, Math.max(0.001, t - this.last));
     this.last = t;
-    const heard = smooth(QUIET_DB, HEARD_DB, levelDb);
+    const heard = smooth(QUIET_DB, LOUD_DB, levelDb);
     const level = this.level.read(levelDb, dt) * heard;
     const bass = this.bass.read(bassDb, dt) * heard;
     const treble = this.treble.read(trebleDb, dt) * heard;
