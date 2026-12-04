@@ -2,6 +2,7 @@
 // between clips, and the server between scenes that someone picks (see Settings.sceneTransition).
 // Both draw the same transitions with the code here. Keep this file free of Node and DOM APIs.
 
+import { stageFrame } from './camera.ts';
 import type { Stage } from './layout.ts';
 
 export type TransitionId =
@@ -139,7 +140,8 @@ export class LedPlaces {
     let y1 = -Infinity;
     let z0 = Infinity;
     let z1 = -Infinity;
-    const P = stage.positions3;
+    // As the camera sees the yard (left to right across its picture), when there is one.
+    const P = stageFrame(stage);
     for (let i = 0; i < n; i++) {
       if (!stage.active[i]) continue;
       x0 = Math.min(x0, P[i * 3]);

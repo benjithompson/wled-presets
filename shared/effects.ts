@@ -8,7 +8,7 @@
 // noise fields and hundreds of particles. Keep this file free of Node and DOM APIs.
 
 import { clamp, clamp01, ease, fract, fromHex, mix, seededRandom, smooth, toBytes, WHITE, type Rgb } from './color.ts';
-import { cameraView, viewPoint, type YardCamera } from './camera.ts';
+import { cameraBasis, cameraView, framePositions, viewPoint, type YardCamera } from './camera.ts';
 import { activeLeds, isLine, segmentLeds, type Fixture, type FixtureKind, type Layout, type Stage, type StageFixture } from './layout.ts';
 
 export type Direction = 'right' | 'left' | 'up' | 'down' | 'toward' | 'away' | 'out' | 'in';
@@ -630,9 +630,11 @@ function streak(out: Float32Array, n: number, a: number, b: number, c: Rgb, k: n
 // ---------- Effects ----------
 
 /**
- * Where the LEDs of an effect sit in space: x to the right, y up, z toward the street. The box
- * around the LEDs is centered on 0, and scaled so its longest side is 1: an effect fills a bush
- * the same way it fills the whole yard.
+ * Where the LEDs of an effect sit in space: x to the right, y up, z toward the street. With a
+ * camera (Layout.camera), as it sees the yard: x to the right in its picture, y up in it, z
+ * toward it, so the effects line up with the front view. The box around the LEDs is centered on
+ * 0, and scaled so its longest side is 1: an effect fills a bush the same way it fills the whole
+ * yard.
  */
 export interface Space {
   x: Float32Array;
@@ -657,6 +659,11 @@ export interface Space {
    * Left out: no real places to see (the same as the space itself).
    */
   street?: Space;
+  /**
+   * With a camera that looks down or is rolled: the same LEDs turned with the camera but level,
+   * for effects seen from above (the ground stays the ground). Left out: the space itself.
+   */
+  level?: Space;
 }
 
 /** The eye height of someone in the street, in meters. */
@@ -680,7 +687,11 @@ export function stageSpace(
   leds: ArrayLike<number>,
   box: ArrayLike<number> = leds
 ): Space {
-  const sp = boxSpace(stage.positions3, leds, box);
+  // In the camera's frame (Stage.camera): right, up and toward the camera are as the front view
+  // shows them, so an effect that runs left to right runs across the picture.
+  const cam = stage.camera;
+  const pivot = { x: (stage.width ?? 0) / 2, y: stage.groundY ?? 0 };
+  const sp = boxSpace(cam ? framePositions(stage.positions3, cameraBasis(cam), pivot) : stage.positions3, leds, box);
   if (stage.fixtures?.length) {
     // Objects follow each other in the stage: find each LED's by its stage index.
     const fx = stage.fixtures;
@@ -713,6 +724,13 @@ export function stageSpace(
     street.part = sp.part;
     street.kinds = sp.kinds;
     sp.street = street;
+  }
+  if (cam && (cam.pitch || cam.roll)) {
+    // From above: turned with the camera, but the ground stays level.
+    const ground = boxSpace(framePositions(stage.positions3, cameraBasis({ yaw: cam.yaw, pitch: 0 }), pivot), leds, box);
+    ground.part = sp.part;
+    ground.kinds = sp.kinds;
+    sp.level = ground;
   }
   return sp;
 }
@@ -4928,7 +4946,7 @@ export class EffectRunner {
       this.palKey = key;
     }
     const dir = effectDirection(s);
-    const space = effectView(s) === 'top' ? (this.top ??= topSpace(this.space)) : effectInfo(this.effect).picture ? (this.space.street ?? this.space) : this.space;
+    const space = effectView(s) === 'top' ? (this.top ??= topSpace(this.space.level ?? this.space)) : effectInfo(this.effect).picture ? (this.space.street ?? this.space) : this.space;
     if (!this.along || this.alongDir !== dir || this.alongSpace !== space) {
       this.along = directionCoord(space, dir);
       this.alongDir = dir;
