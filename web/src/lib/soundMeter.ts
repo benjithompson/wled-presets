@@ -6,7 +6,7 @@
 // counts as loud, or that the volume does not count (auto; see SoundTuning).
 
 import { clamp01, smooth } from '../../../shared/color.ts';
-import { DEFAULT_SOUND_TUNING, SOUND_BANDS, type SoundSample, type SoundTuning } from '../../../shared/sound.ts';
+import { DEFAULT_SOUND_TUNING, SOUND_BANDS, VOICE_HZ, type SoundSample, type SoundTuning } from '../../../shared/sound.ts';
 
 /** The scale's span: a sound this many dB under the loudest heard lately reads 0. */
 const SPAN_DB = 18;
@@ -62,11 +62,16 @@ export class SoundMeter {
   private lastBass = -160;
   private lastBeat = -Infinity;
   private last: number | null = null;
+  /** The last pitch heard: it stays while there is none (a pause, a drum). */
+  private pitch = 0.4;
   /** How the volume counts: it can change while listening. */
   tuning: SoundTuning = DEFAULT_SOUND_TUNING;
 
-  /** The loudness, the bass, the treble and the spectrum's bands now, in dB, at `t` seconds. */
-  step(levelDb: number, bassDb: number, trebleDb: number, bandDbs: ArrayLike<number>, t: number): SoundSample {
+  /**
+   * The loudness, the bass, the treble and the spectrum's bands now, in dB, at `t` seconds, and
+   * the pitch in the voice's range (see voicePitch; null: none now).
+   */
+  step(levelDb: number, bassDb: number, trebleDb: number, bandDbs: ArrayLike<number>, t: number, pitch: number | null = null): SoundSample {
     const dt = this.last == null ? 1 / 30 : Math.min(0.5, Math.max(0.001, t - this.last));
     this.last = t;
     const heard = smooth(QUIET_DB, loudDb(this.tuning), levelDb);
@@ -80,7 +85,8 @@ export class SoundMeter {
     if (beat) this.lastBeat = t;
     this.bassAverage = average + (b - average) * Math.min(1, dt / 0.5);
     this.lastBass = b;
-    return { level, bass, treble, bands, beat };
+    if (pitch != null && heard > 0.05) this.pitch = pitch;
+    return { level, bass, treble, bands, beat, pitch: Math.round(this.pitch * 1000) / 1000 };
   }
 }
 
@@ -92,6 +98,32 @@ export function bandDb(bins: Float32Array, sampleRate: number, fftSize: number, 
   let power = 0;
   for (let k = from; k <= to; k++) if (Number.isFinite(bins[k])) power += 10 ** (bins[k] / 10);
   return power > 0 ? 10 * Math.log10(power) : -160;
+}
+
+/**
+ * Where the strongest sound in the voice's range (VOICE_HZ) is, 0..1 on a scale of notes, from
+ * an analyser's frequency bins (dB each); null when there is next to nothing there. Each bin
+ * counts by its power squared, so the loudest notes lead: a voice's own note, or its strongest
+ * harmonic, rather than the hiss around it.
+ */
+export function voicePitch(bins: Float32Array, sampleRate: number, fftSize: number): number | null {
+  const hz = sampleRate / fftSize;
+  const [lo, hi] = VOICE_HZ;
+  const from = Math.max(1, Math.floor(lo / hz));
+  const to = Math.min(bins.length - 1, Math.ceil(hi / hz));
+  let sum = 0;
+  let at = 0;
+  let peak = -Infinity;
+  for (let k = from; k <= to; k++) if (Number.isFinite(bins[k])) peak = Math.max(peak, bins[k]);
+  if (!(peak > -100)) return null;
+  for (let k = from; k <= to; k++) {
+    if (!Number.isFinite(bins[k])) continue;
+    // Against the loudest bin, so the numbers stay small: power squared is 10^(dB / 5).
+    const w = 10 ** ((bins[k] - peak) / 5);
+    sum += w;
+    at += w * Math.log(Math.max(lo, Math.min(hi, k * hz)) / lo);
+  }
+  return sum > 0 ? Math.min(1, Math.max(0, at / sum / Math.log(hi / lo))) : null;
 }
 
 /** The loudness of a stretch of samples (-1..1), in dB. */

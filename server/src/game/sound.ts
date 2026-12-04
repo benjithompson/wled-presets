@@ -16,6 +16,11 @@ import type { Game } from './types.ts';
 /** How fast the level follows the sound: up quickly, down more slowly (time constants, seconds). */
 const ATTACK = 0.035;
 const RELEASE = 0.16;
+/** The fast level (Ear.fast): up at once, down quickly, so it keeps the music's little changes. */
+const FAST_ATTACK = 0.012;
+const FAST_RELEASE = 0.05;
+/** The pitch glides over about this long. */
+const PITCH_GLIDE = 0.04;
 /** The spectrum's bars fall back a little more slowly, so they can be read. */
 const BAND_RELEASE = 0.12;
 /** The music's average level follows over this long. */
@@ -38,6 +43,22 @@ const AMBIENT = 0.05;
 
 const ORDER = Object.keys(LOOKS) as LookId[];
 
+/**
+ * Where the sound is in the spectrum, 0 (all bass) to 1 (all treble), from its bands: the pitch
+ * for a page that sends none. `last` when there is no sound.
+ */
+function bandsPitch(bands: ArrayLike<number>, last: number): number {
+  let sum = 0;
+  let at = 0;
+  for (let k = 0; k < bands.length; k++) {
+    // Squared: the loudest bands count most.
+    const w = bands[k] * bands[k];
+    sum += w;
+    at += w * k;
+  }
+  return sum > 0.01 ? at / sum / Math.max(1, bands.length - 1) : last;
+}
+
 export function soundGame(stage: Stage): Game & { sound(s: SoundSample): void } {
   const yard = new Yard(stage);
   const where = room(stage, yard);
@@ -49,7 +70,7 @@ export function soundGame(stage: Stage): Game & { sound(s: SoundSample): void } 
     return l;
   };
 
-  const ear: Ear = { clock: 0, level: 0, average: 0, swell: 0, bass: 0, treble: 0, bands: new Float32Array(SOUND_BANDS), kick: 0, beat: false, beats: 0 };
+  const ear: Ear = { clock: 0, level: 0, fast: 0, pitch: 0.4, average: 0, swell: 0, bass: 0, treble: 0, bands: new Float32Array(SOUND_BANDS), kick: 0, beat: false, beats: 0 };
   let heard: SoundSample | null = null;
   let heardAt = -Infinity;
   /** A beat came in since the last frame. */
@@ -98,6 +119,8 @@ export function soundGame(stage: Stage): Game & { sound(s: SoundSample): void } 
     }
     const follow = (v: number, want: number, release: number) => v + (want - v) * (1 - Math.exp(-dt / (want > v ? ATTACK : release)));
     ear.level = follow(ear.level, target.level, RELEASE);
+    ear.fast += (target.level - ear.fast) * (1 - Math.exp(-dt / (target.level > ear.fast ? FAST_ATTACK : FAST_RELEASE)));
+    ear.pitch += ((target.pitch ?? bandsPitch(target.bands, ear.pitch)) - ear.pitch) * (1 - Math.exp(-dt / PITCH_GLIDE));
     ear.average += (ear.level - ear.average) * (1 - Math.exp(-dt / AVERAGE));
     ear.swell = Math.min(1.2, 0.55 * ear.level + 1.5 * Math.max(0, ear.level - ear.average));
     ear.bass = follow(ear.bass, target.bass, RELEASE);
