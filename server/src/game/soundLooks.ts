@@ -116,7 +116,7 @@ export function ripple(r: Room): Look {
   /** Seconds for low sound to roll from the middle to the farthest LED (the slowest)… */
   const TRAVEL = 1.5;
   /** …and how many times faster the highest sound goes. */
-  const FASTEST = 2.8;
+  const FASTEST = 1.4;
   /** The wave's memory: one sample this often. */
   const STEP = 1 / 120;
   /** The wave seen along its way out, in this many steps from the middle (0) to the edge (1). */

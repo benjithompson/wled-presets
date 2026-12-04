@@ -141,7 +141,7 @@ describe('Sound Waves', () => {
       }
       return at;
     };
-    expect(front(1, 0.25)).toBeGreaterThan(front(0, 0.25) + 0.15);
+    expect(front(1, 0.5)).toBeGreaterThan(front(0, 0.5) + 0.05);
     /** A steady tone at a pitch: how much the brightness rises and falls from the middle out (brightest over dimmest). */
     const rings = (pitch: number) => {
       seedRandom(7);
