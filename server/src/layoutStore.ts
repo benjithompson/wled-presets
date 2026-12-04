@@ -8,6 +8,7 @@ import type { EffectSettings } from '../../shared/effects.ts';
 import type { LightType } from '../../shared/lights.ts';
 import type { Db } from './db.ts';
 import type { SchemaOf } from './schemaOf.ts';
+import { withoutLocation } from './pictureMeta.ts';
 
 const KEY = 'layout';
 const BG_TYPE_KEY = 'layoutBackgroundType';
@@ -217,13 +218,22 @@ export function backgroundFile(databasePath: string, kind: LayoutPicture = 'back
 export function saveBackground(db: Db, databasePath: string, bytes: Uint8Array, type: string, kind: LayoutPicture = 'background') {
   const file = backgroundFile(databasePath, kind);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, bytes);
+  // Where the photo was taken stays private (see withoutLocation).
+  fs.writeFileSync(file, withoutLocation(bytes));
   db.setSetting(TYPE_KEYS[kind], type);
 }
 
 export function readBackground(db: Db, databasePath: string, kind: LayoutPicture = 'background'): { bytes: Buffer; type: string } | null {
   try {
-    return { bytes: fs.readFileSync(backgroundFile(databasePath, kind)), type: db.getSetting(TYPE_KEYS[kind]) || 'image/jpeg' };
+    const file = backgroundFile(databasePath, kind);
+    let bytes = fs.readFileSync(file);
+    // A picture saved before locations were taken out loses its location now, once.
+    const clean = withoutLocation(bytes);
+    if (clean !== bytes) {
+      fs.writeFileSync(file, clean);
+      bytes = Buffer.from(clean);
+    }
+    return { bytes, type: db.getSetting(TYPE_KEYS[kind]) || 'image/jpeg' };
   } catch {
     return null;
   }

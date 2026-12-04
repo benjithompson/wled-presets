@@ -118,6 +118,16 @@ describe('home assistant settings', () => {
     expect((await t.call('PUT', '/api/admin/ha', { url: ha.url, token: null, plugs: {}, lights: [] })).json.hasToken).toBe(false);
   });
 
+  it('sends the token to no other address: a new address needs it again', async () => {
+    await connect();
+    const calls = ha.calls.length;
+    const moved = await t.call('PUT', '/api/admin/ha', { url: 'http://192.0.2.10:8123', plugs: {}, lights: [] });
+    expect(moved.status).toBe(400);
+    expect(moved.text).toContain('token again');
+    expect((await t.call('GET', '/api/admin/ha')).json.url).toBe(ha.url);
+    expect(ha.calls.length).toBe(calls);
+  });
+
   it('says when the token is refused, and is for admins only', async () => {
     const r = await connect({ token: 'not-the-right-token-at-all-0000' });
     expect(r.json.status).toEqual({ ok: false, error: 'Home Assistant refused the token' });

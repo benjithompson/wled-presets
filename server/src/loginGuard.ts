@@ -57,10 +57,11 @@ class Counter {
 
   private sweep(now: number) {
     for (const [k, c] of this.map) if (now - c.last > FORGET_MS) this.map.delete(k);
-    // Still full: forget the oldest.
-    for (const k of this.map.keys()) {
+    // Still full: forget the oldest, but never one that is held back now (a flood of new names
+    // would otherwise free the one being guessed), unless even those are far too many.
+    for (const [k, c] of this.map) {
       if (this.map.size < MAX_KEYS) break;
-      this.map.delete(k);
+      if (c.until <= now || this.map.size >= 2 * MAX_KEYS) this.map.delete(k);
     }
   }
 }
