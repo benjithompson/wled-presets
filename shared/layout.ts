@@ -272,6 +272,11 @@ export interface FrontView {
   pitch?: number;
   /** How far the camera is from the front wall, in layout units. Not set: far away (no perspective). */
   distance?: number;
+  /**
+   * How far the yard is moved across the picture, in layout units (more: to the right), without
+   * turning it: the roofline keeps its shape and its perspective, only its place changes.
+   */
+  shift?: number;
 }
 
 /** The front view turns at most this far either way (degrees); farther, the front wall is seen edge on. */

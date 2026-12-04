@@ -1,7 +1,8 @@
 // The front view's camera: where it looks at the yard from (Layout.frontView). The yard turns
 // about the pivot, the middle of the front wall at the ground, under the picture of the house,
 // which stays as it is: set the angle the picture was taken from, and the objects line up with
-// it. Straight on and from far away (the default) is the plain front view: x across, y down.
+// it; then shift the yard across the picture to put it in place, without turning it.
+// Straight on and from far away (the default) is the plain front view: x across, y down.
 import { layoutGround, MAX_PITCH, MAX_YAW, type Layout, type Point3 } from '../../../shared/layout.ts';
 
 type Vec = [number, number, number];
@@ -17,6 +18,8 @@ export interface FrontCam {
   back: Vec;
   /** From the pivot to the camera, in layout units; Infinity: far away (no perspective). */
   dist: number;
+  /** How far the whole view is moved across the picture (layout units, to the right): the same perspective, in another place. */
+  shift: number;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -29,14 +32,15 @@ export function frontCamera(layout: Pick<Layout, 'width' | 'height' | 'groundY' 
   const yaw = clamp(v.yaw ?? 0, -MAX_YAW, MAX_YAW);
   const pitch = clamp(v.pitch ?? 0, 0, MAX_PITCH);
   const dist = v.distance && v.distance > 0 ? v.distance : Infinity;
-  if (!yaw && !pitch && dist === Infinity) return null;
+  const shift = Number.isFinite(v.shift) ? v.shift! : 0;
+  if (!yaw && !pitch && dist === Infinity && !shift) return null;
   const t = (yaw * Math.PI) / 180;
   const p = (pitch * Math.PI) / 180;
   // The camera is out toward the street, turned to the right by yaw and raised by pitch (up is -y).
   const back: Vec = [Math.sin(t) * Math.cos(p), -Math.sin(p), Math.cos(t) * Math.cos(p)];
   const right: Vec = [Math.cos(t), 0, -Math.sin(t)];
   const down: Vec = [Math.sin(t) * Math.sin(p), Math.cos(p), Math.cos(t) * Math.sin(p)];
-  return { cx: layout!.width / 2, cy: layoutGround(layout!), right, down, back, dist };
+  return { cx: layout!.width / 2, cy: layoutGround(layout!), right, down, back, dist, shift };
 }
 
 /** How much bigger a point looks than one at the pivot's depth: 1 from far away. */
@@ -51,7 +55,7 @@ export function project(cam: FrontCam, x: number, y: number, z: number): { u: nu
   const dx = x - cam.cx;
   const dy = y - cam.cy;
   const k = grow(cam, dot(cam.back, dx, dy, z));
-  return { u: cam.cx + dot(cam.right, dx, dy, z) * k, v: cam.cy + dot(cam.down, dx, dy, z) * k };
+  return { u: cam.cx + cam.shift + dot(cam.right, dx, dy, z) * k, v: cam.cy + dot(cam.down, dx, dy, z) * k };
 }
 
 /** LED positions (x, y, z each) in the front view: u, v each. */
@@ -72,7 +76,7 @@ export function projectAll(cam: FrontCam, positions3: Float32Array): Float32Arra
  * its depth, as in the plain front view.
  */
 export function unproject(cam: FrontCam, u: number, v: number, z: number): Point3 {
-  const a = u - cam.cx;
+  const a = u - cam.cx - cam.shift;
   const b = v - cam.cy;
   // The spot on the picture's plane, through the pivot.
   const q: Vec = [cam.cx + a * cam.right[0] + b * cam.down[0], cam.cy + a * cam.right[1] + b * cam.down[1], a * cam.right[2] + b * cam.down[2]];

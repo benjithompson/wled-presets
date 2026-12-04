@@ -95,7 +95,8 @@ export const layoutShape = z.object({
     .object({
       yaw: z.number().min(-MAX_YAW).max(MAX_YAW).optional(),
       pitch: z.number().min(0).max(MAX_PITCH).optional(),
-      distance: z.number().min(10).max(200_000).optional()
+      distance: z.number().min(10).max(200_000).optional(),
+      shift: z.number().min(-100_000).max(100_000).optional()
     } satisfies SchemaOf<FrontView>)
     .optional(),
   fixtures: z

@@ -4715,6 +4715,7 @@ function tidyFrontView(v: FrontView): FrontView | undefined {
   if (v.yaw) out.yaw = Math.max(-MAX_YAW, Math.min(MAX_YAW, Math.round(v.yaw)));
   if (v.pitch) out.pitch = Math.max(0, Math.min(MAX_PITCH, Math.round(v.pitch)));
   if (v.distance && v.distance >= 10) out.distance = Math.round(v.distance);
+  if (v.shift && Math.round(v.shift)) out.shift = Math.round(v.shift);
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -4740,6 +4741,24 @@ function FrontViewProps({ layout, m, onChange }: { layout: Layout; m: Measure; o
         unit={m.units}
         onChange={(n) => set({ distance: n > 0 ? n * m.per : undefined })}
       />
+      <PropRow label="Shifted" hint="Moves the whole yard left or right over the picture without turning it: the roofline keeps its shape and perspective. Double-click to center.">
+        <div className="flex items-center gap-2">
+          <input
+            type="range"
+            aria-label="Shifted"
+            min={-Math.round(layout.width / 2)}
+            max={Math.round(layout.width / 2)}
+            step={1}
+            value={v.shift ?? 0}
+            onChange={(e) => set({ shift: Number(e.target.value) })}
+            onDoubleClick={() => set({ shift: 0 })}
+            className="h-7 min-w-0 flex-1 cursor-pointer accent-sky-600 dark:accent-sky-400"
+          />
+          <span className="w-14 shrink-0 text-right text-[11px] text-stone-500 tabular-nums">
+            {v.shift ? `${v.shift < 0 ? '←' : '→'} ${m.text(Math.abs(v.shift))}` : 'none'}
+          </span>
+        </div>
+      </PropRow>
       <PropRow label="">
         <PropButton onClick={() => onChange(undefined)} disabled={!layout.frontView}>
           <RotateCcw /> Straight on
@@ -4747,7 +4766,7 @@ function FrontViewProps({ layout, m, onChange }: { layout: Layout; m: Measure; o
       </PropRow>
       <PropNote>
         Set where the picture of the house was taken from, and the whole yard turns under it so the objects line up with the picture: a roofline down the side of the house, the trees in front of it. The
-        yard turns about the middle of the front wall at the ground. It only changes how the front view (and the yard on the public page) looks: effects and games are the same.
+        yard turns about the middle of the front wall at the ground. Shift it to slide the yard left or right into place without changing the angle. It only changes how the front view (and the yard on the public page) looks: effects and games are the same.
       </PropNote>
     </PropSection>
   );
