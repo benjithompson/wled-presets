@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { cameraView } from '../../../shared/camera.ts';
 import { AERIAL_OPACITY, buildStage, FEET_PER_METER, layoutGround, layoutScale, objectPaths, type Layout, type Stage } from '../../../shared/layout.ts';
 import { cn } from '../lib/utils.ts';
 import { HoldRing } from '../components/HoldRing.tsx';
@@ -10,13 +11,14 @@ const HOLD_MS = 500;
 /** How near an LED (screen pixels) a click or a finger must be to pick its object. */
 const PICK_PX = { mouse: 12, touch: 28 };
 
-type CameraPreset = 'street' | 'front' | 'top' | 'side';
+type CameraPreset = 'street' | 'front' | 'top' | 'side' | 'camera';
 
 const PRESETS: { id: CameraPreset; label: string }[] = [
   { id: 'street', label: 'Street' },
   { id: 'front', label: 'Front' },
   { id: 'top', label: 'Top' },
-  { id: 'side', label: 'Side' }
+  { id: 'side', label: 'Side' },
+  { id: 'camera', label: 'Camera' }
 ];
 
 /** A soft round dot, for the LEDs and their glow. */
@@ -48,6 +50,8 @@ interface Ctx {
   fly: { from: THREE.Vector3; to: THREE.Vector3; fromT: THREE.Vector3; toT: THREE.Vector3; start: number } | null;
   bounds: { center: THREE.Vector3; size: number };
   fitted: boolean;
+  /** The layout's camera (Layout.camera), in meters: where it stands and a point it looks at. */
+  yardCam: { pos: THREE.Vector3; target: THREE.Vector3 } | null;
 }
 
 /**
@@ -116,7 +120,7 @@ export function Scene3D({
     controls.target.set(0, 3, 0);
     const content = new THREE.Group();
     scene.add(content);
-    const c: Ctx = { renderer, scene, camera, controls, content, bulbs: null, glow: null, stage: null, fly: null, bounds: { center: new THREE.Vector3(0, 3, 0), size: 20 }, fitted: false };
+    const c: Ctx = { renderer, scene, camera, controls, content, bulbs: null, glow: null, stage: null, fly: null, bounds: { center: new THREE.Vector3(0, 3, 0), size: 20 }, fitted: false, yardCam: null };
     ctx.current = c;
 
     const resize = () => {
@@ -286,6 +290,41 @@ export function Scene3D({
       c.content.add(plane);
     }
 
+    // The front view's camera: its body and the edges of what it sees, out to the front wall.
+    const view = cameraView(layout);
+    c.yardCam = null;
+    if (view) {
+      const at = (x: number, y: number, z: number) => world(x, y, z);
+      const [cx, cy, cz] = view.pos;
+      const fwd = [-view.back[0], -view.back[1], -view.back[2]];
+      const reach = Math.max(2 * scale, fwd[2] < -1e-6 ? cz / -fwd[2] : 0);
+      const corners = [
+        [0, 0],
+        [layout.width, 0],
+        [layout.width, layout.height],
+        [0, layout.height]
+      ].map(([u, v]) => {
+        const off = [0, 1, 2].map((i) => view.right[i] * (u - view.u0) + view.down[i] * (v - view.v0));
+        if (view.f == null) {
+          const s = [0, 1, 2].map((i) => view.pos[i] + off[i] / view.s);
+          return { from: at(s[0], s[1], s[2]), to: at(s[0] + fwd[0] * reach, s[1] + fwd[1] * reach, s[2] + fwd[2] * reach) };
+        }
+        const d = [0, 1, 2].map((i) => off[i] / view.f! + fwd[i]);
+        return { from: at(cx, cy, cz), to: at(cx + d[0] * reach, cy + d[1] * reach, cz + d[2] * reach) };
+      });
+      const pts: THREE.Vector3[] = [];
+      for (const k of corners) pts.push(k.from, k.to);
+      for (let i = 0; i < 4; i++) pts.push(corners[i].to, corners[(i + 1) % 4].to);
+      if (view.f == null) for (let i = 0; i < 4; i++) pts.push(corners[i].from, corners[(i + 1) % 4].from);
+      const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 }));
+      c.content.add(lines);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.25, 0.45), new THREE.MeshBasicMaterial({ color: 0x0ea5e9 }));
+      body.position.copy(at(cx, cy, cz));
+      body.lookAt(at(cx + fwd[0] * reach, cy + fwd[1] * reach, cz + fwd[2] * reach));
+      c.content.add(body);
+      c.yardCam = { pos: at(cx, cy, cz), target: at(cx + fwd[0] * reach, cy + fwd[1] * reach, cz + fwd[2] * reach) };
+    }
+
     // Wires of the lines, so their shape shows even where the LEDs are off.
     layout.fixtures.forEach((f) => {
       const paths = objectPaths(f, scale);
@@ -361,7 +400,7 @@ export function Scene3D({
     <div className={cn('overflow-hidden bg-[#05070f]', fill ? 'absolute inset-0' : 'relative aspect-video max-h-[70dvh] w-full rounded-2xl ring-1 ring-white/10', className)}>
       <div ref={host} className="absolute inset-0 touch-none" />
       <div className="absolute top-2 right-2 flex flex-wrap justify-end gap-1">
-        {PRESETS.map((p) => (
+        {PRESETS.filter((p) => p.id !== 'camera' || cameraView(layout)).map((p) => (
           <button
             key={p.id}
             type="button"
@@ -417,6 +456,12 @@ function paintLeds(c: Ctx, frame: Uint8Array | null) {
 }
 
 function flyTo(c: Ctx, preset: CameraPreset, now = false) {
+  if (preset === 'camera') {
+    // Through the layout's camera, as the front view sees the yard.
+    if (!c.yardCam) return;
+    c.fly = { from: c.camera.position.clone(), to: c.yardCam.pos.clone(), fromT: c.controls.target.clone(), toT: c.yardCam.target.clone(), start: performance.now() };
+    return;
+  }
   const { center, size } = c.bounds;
   const d = size * 1.15;
   const offset =

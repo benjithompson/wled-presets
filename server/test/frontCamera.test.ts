@@ -1,42 +1,108 @@
 import { describe, expect, it } from 'vitest';
+import { cameraOf, legacyCamera, plainCamera, switchProjection, tidyCamera, type YardCamera } from '../../shared/camera.ts';
 import { sampleLayout, type FrontView, type Layout } from '../../shared/layout.ts';
 import { frontCamera, project, unproject } from '../../web/src/yard/frontCamera.ts';
 import { fromView, LayoutInView, toView, viewPositions } from '../../web/src/yard/views.ts';
 import { layoutSchema } from '../src/layoutStore.ts';
 
-const layout = (frontView?: FrontView): Layout => ({ ...sampleLayout(), frontView });
+const base = sampleLayout();
+const ground = base.groundY ?? base.height;
+const W = base.width;
+const withCam = (camera?: YardCamera): Layout => ({ ...base, camera });
+/** A camera in the street, 15 m from the front wall at eye height, looking straight at the house. */
+const street = (patch: Partial<YardCamera> = {}): YardCamera => ({ ...plainCamera(base, 136, 1200), ...patch });
 
-describe('the front view seen from an angle', () => {
-  it('is the plain front view when straight on from far away', () => {
-    expect(frontCamera(layout())).toBeNull();
-    expect(frontCamera(layout({}))).toBeNull();
-    expect(frontCamera(layout({ yaw: 0, pitch: 0 }))).toBeNull();
+/** What the old front view angle showed (before the camera): turned about the middle of the front wall at the ground. */
+function oldProject(v: FrontView, x: number, y: number, z: number) {
+  const t = ((v.yaw ?? 0) * Math.PI) / 180;
+  const p = ((v.pitch ?? 0) * Math.PI) / 180;
+  const back = [Math.sin(t) * Math.cos(p), -Math.sin(p), Math.cos(t) * Math.cos(p)];
+  const right = [Math.cos(t), 0, -Math.sin(t)];
+  const down = [Math.sin(t) * Math.sin(p), Math.cos(p), Math.cos(t) * Math.sin(p)];
+  const d = [x - W / 2, y - ground, z];
+  const dot = (a: number[]) => a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
+  const k = v.distance ? v.distance / Math.max(v.distance * 0.05, v.distance - dot(back)) : 1;
+  return { u: W / 2 + (v.shift ?? 0) + dot(right) * k, v: ground + dot(down) * k };
+}
+
+const points = [
+  { x: 220, y: 470, z: -800 },
+  { x: 560, y: 470, z: 0 },
+  { x: 800, y: 250, z: 0 },
+  { x: 1240, y: 760, z: 80 }
+];
+
+describe('the front view through the camera', () => {
+  it('is the plain front view without a camera, and with an isometric one straight on', () => {
+    expect(frontCamera(withCam())).toBeNull();
     const p = { x: 300, y: 500, z: 120 };
-    expect(toView(p, 'front', 0, frontCamera(layout()))).toEqual({ u: 300, v: 500 });
+    expect(toView(p, 'front', 0, null)).toEqual({ u: 300, v: 500 });
+    const cam = frontCamera(withCam(street()))!;
+    for (const q of [p, ...points]) {
+      const at = project(cam, q.x, q.y, q.z);
+      expect(at.u).toBeCloseTo(q.x, 6);
+      expect(at.v).toBeCloseTo(q.y, 6);
+    }
   });
 
-  it('turns the yard about the middle of the front wall at the ground', () => {
-    const l = layout({ yaw: 30 });
-    const cam = frontCamera(l)!;
-    const ground = l.groundY ?? l.height;
-    // The pivot stays; a point on the front wall to its right comes closer (foreshortened).
-    expect(project(cam, l.width / 2, ground, 0)).toEqual({ u: l.width / 2, v: ground });
-    const right = project(cam, l.width / 2 + 100, ground, 0);
-    expect(right.u - l.width / 2).toBeCloseTo(100 * Math.cos(Math.PI / 6), 5);
-    // Seen from the right, a tree out toward the street shows to the left of the wall behind it.
-    expect(project(cam, l.width / 2, ground, 200).u).toBeLessThan(l.width / 2);
-    // Heights stay heights.
-    expect(project(cam, l.width / 2, ground - 300, 0).v).toBeCloseTo(ground - 300, 5);
+  it('sees exactly what the old front view angle saw', () => {
+    for (const v of [{ yaw: 30 }, { yaw: -25, pitch: 20 }, { yaw: 15, pitch: 10, distance: 900 }, { distance: 800, shift: -150 }, { yaw: 30, pitch: 10, distance: 900, shift: 120 }] satisfies FrontView[]) {
+      const cam = frontCamera({ ...base, frontView: v })!;
+      for (const q of points) {
+        const want = oldProject(v, q.x, q.y, q.z);
+        const got = project(cam, q.x, q.y, q.z);
+        expect(got.u).toBeCloseTo(want.u, 2);
+        expect(got.v).toBeCloseTo(want.v, 2);
+      }
+    }
+    expect(legacyCamera({}, base)).toBeNull();
+    expect(cameraOf({ ...base, frontView: { distance: 900 } })?.projection).toBe('perspective');
+    expect(cameraOf({ ...base, frontView: { yaw: 20 } })?.projection).toBe('orthographic');
   });
 
-  it('finds the point at a spot back at the depth it had, from an angle, from above and up close', () => {
-    for (const v of [{ yaw: 40 }, { yaw: -25, pitch: 20 }, { yaw: 15, pitch: 10, distance: 900 }] satisfies FrontView[]) {
-      const cam = frontCamera(layout(v))!;
-      for (const p of [
-        { x: 200, y: 400, z: 0 },
-        { x: 1100, y: 650, z: 250 },
-        { x: 900, y: 300, z: -180 }
-      ]) {
+  it('in perspective, makes nearer things bigger; isometric, keeps sizes', () => {
+    const persp = frontCamera(withCam(street({ projection: 'perspective', fov: 60 })))!;
+    const iso = frontCamera(withCam(street()))!;
+    const width = (cam: NonNullable<ReturnType<typeof frontCamera>>, z: number) => project(cam, 900, 400, z).u - project(cam, 700, 400, z).u;
+    expect(width(persp, 300)).toBeGreaterThan(width(persp, 0) * 1.2);
+    expect(width(persp, -600)).toBeLessThan(width(persp, 0) * 0.8);
+    expect(width(iso, 300)).toBeCloseTo(width(iso, -600), 6);
+  });
+
+  it('turns: seen from the right, a tree out toward the street shows to the left of the wall behind it', () => {
+    const cam = frontCamera(withCam(street({ yaw: 30 })))!;
+    expect(project(cam, W / 2, ground, 200).u).toBeLessThan(project(cam, W / 2, ground, 0).u);
+    // Rolled, a level line tips in the picture.
+    const rolled = frontCamera(withCam(street({ roll: 10 })))!;
+    expect(Math.abs(project(rolled, 900, 400, 0).v - project(rolled, 700, 400, 0).v)).toBeGreaterThan(20);
+  });
+
+  it('shifts the yard across the picture without changing its perspective', () => {
+    const c = street({ projection: 'perspective', fov: 50, yaw: 20, pitch: 8 });
+    const cam = frontCamera(withCam(c))!;
+    const moved = frontCamera(withCam({ ...c, shiftX: (c.shiftX ?? 0) - 0.1, shiftY: (c.shiftY ?? 0) + 0.05 }))!;
+    for (const q of points) {
+      const a = project(cam, q.x, q.y, q.z);
+      const b = project(moved, q.x, q.y, q.z);
+      expect(b.u - a.u).toBeCloseTo(-0.1 * W, 6);
+      expect(b.v - a.v).toBeCloseTo(0.05 * W, 6);
+    }
+  });
+
+  it('switches between perspective and isometric keeping the front wall its size', () => {
+    const c = street();
+    const persp = switchProjection(c, 'perspective', base);
+    const a = frontCamera(withCam(c))!;
+    const b = frontCamera(withCam(persp))!;
+    const span = (cam: typeof a) => project(cam, 1000, ground - 100, 0).u - project(cam, 600, ground - 100, 0).u;
+    expect(span(b) / span(a)).toBeCloseTo(1, 1);
+    expect(switchProjection(persp, 'orthographic', base).width).toBeCloseTo(c.width, -1);
+  });
+
+  it('finds the point at a spot back at the depth it had', () => {
+    for (const c of [street({ yaw: 40 }), street({ yaw: -25, pitch: 20 }), street({ projection: 'perspective', fov: 70, yaw: 15, pitch: 10, roll: 5, shiftX: 0.1 })]) {
+      const cam = frontCamera(withCam(c))!;
+      for (const p of points) {
         const at = project(cam, p.x, p.y, p.z);
         const back = unproject(cam, at.u, at.v, p.z);
         expect(back.x).toBeCloseTo(p.x, 3);
@@ -46,19 +112,8 @@ describe('the front view seen from an angle', () => {
     }
   });
 
-  it('with perspective only, keeps the front wall where the picture has it and makes nearer things bigger', () => {
-    const l = layout({ distance: 800 });
-    const cam = frontCamera(l)!;
-    const wall = project(cam, 300, 200, 0);
-    expect(wall.u).toBeCloseTo(300, 5);
-    expect(wall.v).toBeCloseTo(200, 5);
-    // Out toward the street (the camera), farther from the middle on the screen.
-    const near = project(cam, 300, 200, 200);
-    expect(Math.abs(near.u - l.width / 2)).toBeGreaterThan(Math.abs(300 - l.width / 2));
-  });
-
   it('moves, places and draws objects through the camera', () => {
-    const l = layout({ yaw: 35, pitch: 15 });
+    const l = withCam(street({ projection: 'perspective', fov: 55, yaw: 35, pitch: 15 }));
     const cam = frontCamera(l);
     const view = new LayoutInView(l, 'front', 0);
     const pts = [
@@ -67,7 +122,6 @@ describe('the front view seen from an angle', () => {
     ];
     const moved = view.moved(pts, 25, -10);
     moved.forEach((q, i) => {
-      // Each point keeps its depth and moves across the screen as the pointer did.
       expect(q.z).toBe(pts[i].z);
       const a = view.at(pts[i]);
       const b = view.at(q);
@@ -79,7 +133,6 @@ describe('the front view seen from an angle', () => {
     const seen = toView(placed, 'front', 0, cam);
     expect(seen.u).toBeCloseTo(800, 1);
     expect(seen.v).toBeCloseTo(400, 1);
-    // LED positions go the same way.
     const pos = viewPositions(Float32Array.from([placed.x, placed.y, placed.z]), 'front', 0, cam);
     expect(pos[0]).toBeCloseTo(800, 0);
     expect(pos[1]).toBeCloseTo(400, 0);
@@ -88,10 +141,18 @@ describe('the front view seen from an angle', () => {
   });
 });
 
-describe('saving the front view angle', () => {
-  it('keeps it with the layout, within its limits', () => {
-    expect(layoutSchema.safeParse(layout({ yaw: -30, pitch: 12, distance: 900 })).success).toBe(true);
-    expect(layoutSchema.safeParse(layout({ yaw: 120 })).success).toBe(false);
-    expect(layoutSchema.safeParse(layout({ pitch: -5 })).success).toBe(false);
+describe('saving the camera', () => {
+  it('keeps it with the layout, within its limits, and turns an old front view angle into one', () => {
+    const c = tidyCamera(street({ projection: 'perspective', fov: 48, yaw: -30, pitch: 12, roll: 3, shiftX: -0.15 }));
+    const saved = layoutSchema.safeParse(withCam(c));
+    expect(saved.success && saved.data.camera).toEqual(c);
+    expect(layoutSchema.safeParse(withCam({ ...c, yaw: 120 })).success).toBe(false);
+    expect(layoutSchema.safeParse(withCam({ ...c, fov: 1 })).success).toBe(false);
+    expect(layoutSchema.safeParse(withCam({ ...c, projection: 'fisheye' as 'perspective' })).success).toBe(false);
+    const old = layoutSchema.safeParse({ ...base, frontView: { yaw: -30, distance: 900, shift: -240 } });
+    expect(old.success).toBe(true);
+    if (!old.success) return;
+    expect(old.data.frontView).toBeUndefined();
+    expect(old.data.camera).toMatchObject({ yaw: -30, projection: 'perspective', shiftX: -240 / W });
   });
 });

@@ -2,6 +2,7 @@
 // the house, and where each LED of each object sits. Shared by the server (games) and the
 // web client (editor and simulator), so both agree on every pixel's position.
 
+import { cameraOf, type YardCamera } from './camera.ts';
 import { hsvBytes, scale8 } from './color.ts';
 import type { PaintPad } from './paint.ts';
 import type { SoundPad } from './sound.ts';
@@ -255,13 +256,15 @@ export interface Layout {
   designs?: Design[];
   /** A picture of the yard from above, under the top view. */
   aerial?: AerialPicture | null;
-  /** Where the front view looks at the yard from (see FrontView). Not set: straight on, from far away. */
+  /** The camera the front view looks at the yard through (see YardCamera). Not set: the plain front view, straight on from far away. */
+  camera?: YardCamera;
+  /** The old front view angle (before the camera): read once and turned into a camera (see cameraOf). */
   frontView?: FrontView;
 }
 
 /**
- * Where the front view looks at the yard from: the place the picture of the house was taken
- * from. The yard turns about the middle of the front wall at the ground, under the picture, so
+ * The old way to set where the front view looks from (now a YardCamera, see legacyCamera): the
+ * place the picture of the house was taken from. The yard turns about the middle of the front wall at the ground, under the picture, so
  * a picture taken from off to one side, from up high or from close by lines up with the
  * objects. Points on the front wall stay where they are on the picture when it is only closer.
  */
@@ -272,6 +275,11 @@ export interface FrontView {
   pitch?: number;
   /** How far the camera is from the front wall, in layout units. Not set: far away (no perspective). */
   distance?: number;
+  /**
+   * How far the yard is moved across the picture, in layout units (more: to the right), without
+   * turning it: the roofline keeps its shape and its perspective, only its place changes.
+   */
+  shift?: number;
 }
 
 /** The front view turns at most this far either way (degrees); farther, the front wall is seen edge on. */
@@ -1995,6 +2003,8 @@ export interface Stage {
   roofCorners: number[];
   /** 1 for each stage LED in use, 0 for LEDs in skipped segments (they stay dark). */
   active: Uint8Array;
+  /** The front view's camera: picture effects are seen through it (see Space.street). */
+  camera?: YardCamera;
 }
 
 /**
@@ -2033,7 +2043,8 @@ export function buildStage(layout: Layout, area?: GameArea | null): Stage {
     fixtures: area?.exclude?.length ? fixtures.filter((f) => !area.exclude!.includes(f.id)) : fixtures,
     roofPath: path,
     roofCorners: corners,
-    active: activeMask
+    active: activeMask,
+    ...(cameraOf(layout) ? { camera: cameraOf(layout)! } : {})
   };
 }
 
@@ -2405,11 +2416,12 @@ let hiddenCache: { layout: Layout; area: string; key: string; hidden: Map<string
 
 /**
  * A text that changes when the yard's shape or its LEDs change (where they are, how many, which
- * device and LED numbers), and not when only effects or names do. Caches of things built from a
+ * device and LED numbers) or the camera (picture effects follow it), and
+ * not when only effects or names do. Caches of things built from a
  * layout (a Stage, its device maps) key on it, as editors send a new layout object each time.
  */
 export function layoutShapeKey(layout: Layout): string {
-  return JSON.stringify([layout.width, layout.height, layout.scale, layout.groundY, layout.fixtures.map(({ effect: _e, segmentEffects: _s, name: _n, locked: _l, ...f }) => f)]);
+  return JSON.stringify([layout.width, layout.height, layout.scale, layout.groundY, cameraOf(layout), layout.fixtures.map(({ effect: _e, segmentEffects: _s, name: _n, locked: _l, ...f }) => f)]);
 }
 
 /**
