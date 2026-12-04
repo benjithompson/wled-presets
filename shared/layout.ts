@@ -2,7 +2,7 @@
 // the house, and where each LED of each object sits. Shared by the server (games) and the
 // web client (editor and simulator), so both agree on every pixel's position.
 
-import { cameraOf, type YardCamera } from './camera.ts';
+import { cameraOf, cameraView, viewPoint, type YardCamera } from './camera.ts';
 import { hsvBytes, scale8 } from './color.ts';
 import type { PaintPad } from './paint.ts';
 import type { SoundPad } from './sound.ts';
@@ -1984,8 +1984,15 @@ export interface Stage {
   width: number;
   height: number;
   pixelCount: number;
-  /** x, y of each LED: the front view. */
+  /**
+   * x, y of each LED: the front view, as the camera sees the yard (Layout.camera; without one,
+   * the layout's own x and y). Games play on it, so they take the camera's perspective.
+   */
   positions: Float32Array;
+  /** How near each LED is to the camera, in layout units (more: nearer); without a camera, its depth (z). */
+  near: Float32Array;
+  /** The ground's y in the front view (at the middle of the front wall, through the camera): where games' falling things land. */
+  viewGround: number;
   /** x, y, z of each LED (see Point), in layout units. */
   positions3: Float32Array;
   /** Layout units per meter. */
@@ -2032,12 +2039,28 @@ export function buildStage(layout: Layout, area?: GameArea | null): Stage {
   }
   const activeMask = Uint8Array.from(active);
   const { path, corners } = roofPath(layout, fixtures, activeMask);
+  // The front view, and how near each LED is, through the camera when there is one.
+  const positions = new Float32Array(pos);
+  const near = Float32Array.from({ length: pos3.length / 3 }, (_, i) => pos3[i * 3 + 2]);
+  const view = cameraView(layout);
+  let viewGround = layoutGround(layout);
+  if (view) {
+    for (let i = 0; i < near.length; i++) {
+      const p = viewPoint(view, pos3[i * 3], pos3[i * 3 + 1], pos3[i * 3 + 2]);
+      positions[i * 2] = p.u;
+      positions[i * 2 + 1] = p.v;
+      near[i] = -p.depth;
+    }
+    viewGround = viewPoint(view, layout.width / 2, viewGround, 0).v;
+  }
   return {
     width: layout.width,
     height: layout.height,
     pixelCount: pos.length / 2,
-    positions: new Float32Array(pos),
+    positions,
     positions3: new Float32Array(pos3),
+    near,
+    viewGround,
     scale: layoutScale(layout),
     groundY: layoutGround(layout),
     fixtures: area?.exclude?.length ? fixtures.filter((f) => !area.exclude!.includes(f.id)) : fixtures,
@@ -2125,20 +2148,28 @@ const median = (a: number[]) => {
   return s[Math.floor(s.length / 2)];
 };
 
-export function roofTrack(stage: Pick<Stage, 'roofPath' | 'roofCorners' | 'positions3' | 'scale'>): RoofTrack {
+export function roofTrack(stage: Pick<Stage, 'roofPath' | 'roofCorners' | 'positions3' | 'scale'> & Partial<Pick<Stage, 'positions' | 'near'>>): RoofTrack {
   const leds = stage.roofPath;
   const m = leds.length;
   const P = stage.positions3;
-  const X = (k: number) => P[leds[k] * 3];
-  const Y = (k: number) => P[leds[k] * 3 + 1];
-  const Z = (k: number) => P[leds[k] * 3 + 2];
+  // The front view as the camera sees it (Stage.positions), and how near each LED is to it.
+  const F = stage.positions;
+  const X = (k: number) => (F ? F[leds[k] * 2] : P[leds[k] * 3]);
+  const Y = (k: number) => (F ? F[leds[k] * 2 + 1] : P[leds[k] * 3 + 1]);
+  const Z = (k: number) => (stage.near ? stage.near[leds[k]] : P[leds[k] * 3 + 2]);
   // Between each LED and the next: the front-view distance and the real one.
   const front = new Float32Array(Math.max(0, m - 1));
   const real = new Float32Array(Math.max(0, m - 1));
   for (let k = 0; k < m - 1; k++) {
     front[k] = Math.hypot(X(k + 1) - X(k), Y(k + 1) - Y(k));
-    real[k] = Math.hypot(front[k], Z(k + 1) - Z(k));
+    const a = leds[k] * 3;
+    const b = leds[k + 1] * 3;
+    real[k] = Math.hypot(P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]);
   }
+  // A stretch that faces the camera shows at about this many front-view units per real unit (1
+  // straight on; in perspective, its scale at the house).
+  const ratios = Array.from(front, (f, k) => (real[k] > 1e-6 ? f / real[k] : 0)).filter((r) => r > 0).sort((a, b) => a - b);
+  const facingScale = ratios.length ? ratios[Math.floor(ratios.length * 0.75)] || 1 : 1;
   const spacing = median(Array.from(real).filter((d) => d > 1e-6)) || 1;
   // A jump much longer than an LED's spacing is a join (between objects, or over a left-out stretch).
   const joined = (k: number) => real[k] > spacing * 3 || real[k] <= 1e-6;
@@ -2148,11 +2179,11 @@ export function roofTrack(stage: Pick<Stage, 'roofPath' | 'roofCorners' | 'posit
   for (let k = 0; k < m; k++) {
     let facing = -1;
     for (const p of [k - 1, k]) if (p >= 0 && p < m - 1 && !joined(p)) facing = Math.max(facing, front[p] / real[p]);
-    if (facing >= 0 && facing < EDGE_ON) hidden[k] = 1;
+    if (facing >= 0 && facing < EDGE_ON * facingScale) hidden[k] = 1;
   }
   // The step: the front-view spacing of LEDs on stretches that face the street.
   const faced: number[] = [];
-  for (let k = 0; k < m - 1; k++) if (!joined(k) && front[k] >= real[k] * 0.7) faced.push(front[k]);
+  for (let k = 0; k < m - 1; k++) if (!joined(k) && front[k] >= real[k] * 0.7 * facingScale) faced.push(front[k]);
   const step = median(faced) || median(Array.from(front).filter((d) => d > 1e-6)) || spacing;
   // Behind: another LED that shows sits at the same spot of the front view, nearer the street.
   const near = step * 0.9;

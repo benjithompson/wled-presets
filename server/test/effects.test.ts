@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { defaultSettings, deviceKey, effectDirection, keyDevice, EFFECTS, effectObjects, EffectRunner, EffectScene, effectKey, effectsLook, effectTarget, effectView, hasView, isSpatial, layoutEffects, stageSpace, withEffects, YARD, type EffectSettings, type Space } from '../../shared/effects.ts';
-import { buildStage, extendLine, fromLedRange, insertPoint, mapSegmentEffects, sampleLayout, segmentLeds, segmentsAfterRemove, type Layout } from '../../shared/layout.ts';
+import { buildStage, roofTrack, extendLine, fromLedRange, insertPoint, mapSegmentEffects, sampleLayout, segmentLeds, segmentsAfterRemove, type Layout } from '../../shared/layout.ts';
 import { GameHost } from '../src/game/host.ts';
 import { frontCamera, project } from '../../web/src/yard/frontCamera.ts';
 import { plainCamera } from '../../shared/camera.ts';
+import { LedPlaces } from '../../shared/transitions.ts';
 import { FramePipeline } from '../src/framePipeline.ts';
 import { LightSender } from '../src/lightSender.ts';
 import { layoutSchema } from '../src/layoutStore.ts';
@@ -498,6 +499,33 @@ describe('picture effects seen from the street', () => {
       checked += same.length;
     }
     expect(checked).toBeGreaterThan(0);
+  });
+
+  it('games and transitions see the yard through the camera too', () => {
+    const camera = { ...plainCamera(layout, 136, 1200), projection: 'perspective' as const, fov: 60, yaw: -40, pitch: 6 };
+    const turned = buildStage({ ...layout, camera });
+    const cam = frontCamera({ ...layout, camera })!;
+    // The front view games play on is the camera's picture, with how near each LED is.
+    for (const i of [side[0], side[side.length - 1], wall[0], wall[wall.length - 1]]) {
+      const p = project(cam, stage.positions3[i * 3], stage.positions3[i * 3 + 1], stage.positions3[i * 3 + 2]);
+      expect(turned.positions[i * 2]).toBeCloseTo(p.u, 3);
+      expect(turned.positions[i * 2 + 1]).toBeCloseTo(p.v, 3);
+    }
+    expect(turned.near[side[side.length - 1]]).toBeGreaterThan(turned.near[side[0]]);
+    expect(turned.viewGround).toBeCloseTo(project(cam, layout.width / 2, turned.groundY, 0).v, 3);
+    // Seen from the left, the roof down that side faces the camera: games no longer hurry through it.
+    const hiddenShare = (st: typeof stage) => {
+      const t = roofTrack(st);
+      const set = new Set(side);
+      const ks = Array.from(t.leds.keys()).filter((k) => set.has(t.leds[k]));
+      return ks.filter((k) => t.hidden[k]).length / ks.length;
+    };
+    expect(hiddenShare(stage)).toBeGreaterThan(0.9);
+    expect(hiddenShare(turned)).toBeLessThan(0.25);
+    // A wipe left to right crosses the camera's picture left to right.
+    const places = new LedPlaces(turned);
+    const byU = [...side, ...wall].sort((a, b) => turned.positions[a * 2] - turned.positions[b * 2]);
+    for (let k = 1; k < byU.length; k++) expect(places.ux[byU[k]]).toBeGreaterThanOrEqual(places.ux[byU[k - 1]]);
   });
 
   it('do not light such a line all at once', () => {

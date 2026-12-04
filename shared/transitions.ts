@@ -2,7 +2,6 @@
 // between clips, and the server between scenes that someone picks (see Settings.sceneTransition).
 // Both draw the same transitions with the code here. Keep this file free of Node and DOM APIs.
 
-import { stageFrame } from './camera.ts';
 import type { Stage } from './layout.ts';
 
 export type TransitionId =
@@ -140,25 +139,26 @@ export class LedPlaces {
     let y1 = -Infinity;
     let z0 = Infinity;
     let z1 = -Infinity;
-    // As the camera sees the yard (left to right across its picture), when there is one.
-    const P = stageFrame(stage);
+    // As the camera sees the yard (Stage.positions: across its picture, up it; Stage.near: toward it).
+    const F = stage.positions;
+    const N = stage.near;
     for (let i = 0; i < n; i++) {
       if (!stage.active[i]) continue;
-      x0 = Math.min(x0, P[i * 3]);
-      x1 = Math.max(x1, P[i * 3]);
-      y0 = Math.min(y0, -P[i * 3 + 1]);
-      y1 = Math.max(y1, -P[i * 3 + 1]);
-      z0 = Math.min(z0, P[i * 3 + 2]);
-      z1 = Math.max(z1, P[i * 3 + 2]);
+      x0 = Math.min(x0, F[i * 2]);
+      x1 = Math.max(x1, F[i * 2]);
+      y0 = Math.min(y0, -F[i * 2 + 1]);
+      y1 = Math.max(y1, -F[i * 2 + 1]);
+      z0 = Math.min(z0, N[i]);
+      z1 = Math.max(z1, N[i]);
     }
     const W = x1 - x0 || 1;
     const H = y1 - y0 || 1;
     const D = z1 - z0 || 1;
     for (let i = 0; i < n; i++) {
-      this.ux[i] = (P[i * 3] - x0) / W;
-      this.uy[i] = (-P[i * 3 + 1] - y0) / H;
+      this.ux[i] = (F[i * 2] - x0) / W;
+      this.uy[i] = (-F[i * 2 + 1] - y0) / H;
       // A yard with no depth (every LED against the house) is all at the back.
-      this.uz[i] = z1 > z0 ? (P[i * 3 + 2] - z0) / D : 0;
+      this.uz[i] = z1 > z0 ? (N[i] - z0) / D : 0;
       this.rnd[i] = (Math.sin(i * 12.9898 + 4.1) * 43758.5453) % 1;
       if (this.rnd[i] < 0) this.rnd[i] += 1;
     }
