@@ -6,7 +6,7 @@ import { cleanSound, cleanSoundTuning, DEFAULT_SOUND_TUNING, SOUND_BANDS, type S
 import { GameHost } from '../src/game/host.ts';
 import { soundGame } from '../src/game/sound.ts';
 import { Yard } from '../src/game/kit.ts';
-import { Gauge, SoundMeter } from '../../web/src/lib/soundMeter.ts';
+import { Gauge, SoundMeter, voicePitch } from '../../web/src/lib/soundMeter.ts';
 import { seedRandom, setup } from './harness.ts';
 
 afterEach(() => vi.restoreAllMocks());
@@ -87,7 +87,7 @@ describe('Sound Waves', () => {
     expect(before.filter((i) => after.has(i)).length).toBeLessThan(before.length);
   });
 
-  it('colors the wave by the pitch and brightens it with the volume, to white when loud', () => {
+  it('colors the wave by the pitch and brightens it with the volume, pale only near clipping', () => {
     seedRandom(3);
     const low = [1, 0.9, 0.4, 0.1, 0, 0, 0, 0];
     const high = [...low].reverse();
@@ -104,11 +104,39 @@ describe('Sound Waves', () => {
     expect(treble.b).toBeGreaterThan(treble.r * 3);
     // At a normal volume the colors are full; louder is brighter, and near clipping runs to white.
     const soft = play(0.3, low);
-    const loud = play(1, low);
+    const loud = play(0.9, low);
+    const clipping = play(1, low);
     expect(bass.white).toBeLessThan(0.2);
     expect(bass.sum).toBeGreaterThan(soft.sum * 1.4);
     expect(loud.sum).toBeGreaterThan(bass.sum);
-    expect(loud.white).toBeGreaterThan(0.6);
+    // White is hard to reach: loud music keeps its color, and even clipping only turns pale.
+    expect(loud.white).toBeLessThan(0.2);
+    expect(clipping.white).toBeGreaterThan(0.5);
+    expect(clipping.white).toBeLessThan(0.85);
+    // The phone's pitch, in the voice's range, picks the color: low red, high blue.
+    const sung = (pitch: number) => {
+      const v = visualizer();
+      hear(v, { level: 0.6, pitch }, 1.5);
+      const [r, , b] = [0, 1, 2].map((c) => v.middle.reduce((s, i) => s + v.frame.data[i * 3 + c], 0));
+      return { r, b };
+    };
+    expect(sung(0).r).toBeGreaterThan(sung(0).b * 3);
+    expect(sung(1).b).toBeGreaterThan(sung(1).r * 3);
+  });
+
+  it('shows the small changes: a level that wavers a little makes the wave pulse', () => {
+    seedRandom(5);
+    const v = visualizer();
+    hear(v, { level: 0.55 }, 2);
+    const seen: number[] = [];
+    for (let k = 0; k < 60; k++) {
+      // The volume wavers by a tenth, four times a second.
+      hear(v, { level: k % 8 < 4 ? 0.5 : 0.6 }, 1 / 30);
+      seen.push(mean(v.frame.data, v.middle));
+    }
+    const lo = Math.min(...seen);
+    const hi = Math.max(...seen);
+    expect(hi / lo).toBeGreaterThan(1.4);
   });
 
   it('never leaves the yard dark, and ripples on its own until it hears something', () => {
@@ -441,6 +469,28 @@ describe('The phone’s sound meter', () => {
     expect(cleanSoundTuning(null)).toEqual(DEFAULT_SOUND_TUNING);
     expect(cleanSoundTuning({ auto: true, sensitivity: 250 })).toEqual({ auto: true, sensitivity: 100 });
     expect(cleanSoundTuning({ auto: 'yes', sensitivity: 12.6 })).toEqual({ auto: false, sensitivity: 13 });
+  });
+
+  it('reads the pitch in the voice’s range', () => {
+    // An analyser's bins (48 kHz, 2048 points): a quiet floor and a note with two harmonics.
+    const rate = 48000;
+    const size = 2048;
+    const sung = (hz: number) => {
+      const bins = new Float32Array(size / 2).fill(-110);
+      for (const [f, db] of [[hz, -30], [hz * 2, -40], [hz * 3, -48]] as const) bins[Math.round(f / (rate / size))] = db;
+      return voicePitch(bins, rate, size)!;
+    };
+    expect(sung(100)).toBeLessThan(0.15);
+    expect(sung(250)).toBeGreaterThan(sung(100) + 0.2);
+    expect(sung(800)).toBeGreaterThan(0.8);
+    expect(voicePitch(new Float32Array(size / 2).fill(-140), rate, size)).toBeNull();
+    // The meter sends it, and keeps the last one through a pause.
+    const meter = new SoundMeter();
+    const a = meter.step(-30, -36, -50, Array(SOUND_BANDS).fill(-40), 0, 0.7);
+    expect(a.pitch).toBeCloseTo(0.7);
+    expect(meter.step(-30, -36, -50, Array(SOUND_BANDS).fill(-40), 0.03, null).pitch).toBeCloseTo(0.7);
+    expect(cleanSound({ ...a, pitch: 2 })?.pitch).toBe(1);
+    expect('pitch' in cleanSound({ ...a, pitch: undefined })!).toBe(false);
   });
 
   it('follows a song that gets softer', () => {

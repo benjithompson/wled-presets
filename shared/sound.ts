@@ -11,6 +11,12 @@ export const SOUND_BANDS = 8;
 /** Where the lowest band starts and the highest ends (Hz). */
 export const SPECTRUM_HZ = [40, 12000] as const;
 
+/**
+ * The singing voice's range (Hz), E2 to C6: where the pitch is read (SoundSample.pitch), so a
+ * voice going from low to high runs through every color.
+ */
+export const VOICE_HZ = [80, 1100] as const;
+
 /** The edges of band k (Hz). */
 export function bandEdges(k: number): [number, number] {
   const [lo, hi] = SPECTRUM_HZ;
@@ -30,6 +36,11 @@ export interface SoundSample {
   treble: number;
   bands: number[];
   beat: boolean;
+  /**
+   * The pitch, 0 (VOICE_HZ's low end) to 1 (its high end): where the strongest sound in the
+   * voice's range is, on a scale of notes. Left out by older pages.
+   */
+  pitch?: number;
 }
 
 /** A sound message from a browser, checked: null when it is not one. */
@@ -44,7 +55,8 @@ export function cleanSound(m: unknown): SoundSample | null {
   if (!Array.isArray(s.bands) || s.bands.length !== SOUND_BANDS) return null;
   const bands = s.bands.map(n);
   if (bands.some((b) => b == null)) return null;
-  return { level, bass, treble, bands: bands as number[], beat: s.beat === true };
+  const pitch = n(s.pitch);
+  return { level, bass, treble, bands: bands as number[], beat: s.beat === true, ...(pitch != null ? { pitch } : {}) };
 }
 
 /**
@@ -86,7 +98,7 @@ export interface SoundPad {
  * half a minute or so.
  */
 export const SOUND_VISUALS = [
-  { id: 'ripple', name: 'Ripple', about: 'Waves in the colors of the music roll out from the middle, white when loud' },
+  { id: 'ripple', name: 'Ripple', about: 'Waves in the colors of your voice roll out from the middle' },
   { id: 'spectrum', name: 'Spectrum', about: 'Every object is a bar of the equalizer' },
   { id: 'fountains', name: 'Fountains', about: 'Light leaps from every object to the beat' },
   { id: 'lasers', name: 'Lasers', about: 'A laser show that changes on every beat' },

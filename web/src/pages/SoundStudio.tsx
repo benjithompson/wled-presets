@@ -4,7 +4,7 @@ import { AudioLines, Droplets, Mic, MicOff, Shuffle, Sparkles, Waves, Zap, type 
 import type { GameStatus, Layout } from '../../../shared/layout.ts';
 import { hex } from '../../../shared/color.ts';
 import { bandColor, bandEdges, DEFAULT_SOUND_TUNING, SOUND_BANDS, SOUND_HZ, SOUND_VISUALS, type SoundSample, type SoundTuning, type SoundVisual } from '../../../shared/sound.ts';
-import { bandDb, rmsDb, SoundMeter } from '../lib/soundMeter.ts';
+import { bandDb, rmsDb, SoundMeter, voicePitch } from '../lib/soundMeter.ts';
 import type { PlayMessage } from '../yard/usePlaySocket.ts';
 import { Cabinet, GameScreen } from './GameWindow.tsx';
 import { cn } from '../lib/utils.ts';
@@ -85,7 +85,7 @@ function useMicrophone(heard: (s: SoundSample) => void, tuning: SoundTuning) {
       const rate = ctx.sampleRate;
       const band = (lo: number, hi: number) => bandDb(bins, rate, analyser.fftSize, lo, hi);
       meter.tuning = tuningRef.current;
-      const sample = meter.step(rmsDb(wave), band(...BASS), band(...TREBLE), BANDS.map(([lo, hi]) => band(lo, hi)), performance.now() / 1000);
+      const sample = meter.step(rmsDb(wave), band(...BASS), band(...TREBLE), BANDS.map(([lo, hi]) => band(lo, hi)), performance.now() / 1000, voicePitch(bins, rate, analyser.fftSize));
       heardRef.current(sample);
     }, 1000 / SOUND_HZ);
     // Keep the screen awake while listening.
