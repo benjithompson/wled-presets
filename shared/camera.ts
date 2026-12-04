@@ -255,7 +255,3 @@ export function framePositions(P: ArrayLike<number>, b: { right: Vec; down: Vec;
   return out;
 }
 
-/** A stage's LED positions in its camera's frame (see framePositions), or as they are without one. */
-export function stageFrame(stage: { positions3: Float32Array; width: number; groundY: number; camera?: YardCamera }): Float32Array {
-  return stage.camera ? framePositions(stage.positions3, cameraBasis(stage.camera), { x: stage.width / 2, y: stage.groundY }) : stage.positions3;
-}

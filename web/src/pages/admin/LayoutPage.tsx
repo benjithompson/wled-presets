@@ -4853,8 +4853,7 @@ function CameraProps({ layout, m, onChange }: { layout: Layout; m: Measure; onCh
         </PropButton>
       </PropRow>
       <PropNote>
-        The front view shows the yard as this camera sees it, under the picture of the house: set it where the picture was taken from. In the top and side views, drag the camera to move it and its round knob to aim it. Effects drawn as a picture
-        from the street (equalizer, digital rain, hologram…) are seen through it too; the shift only moves the view. Games are the same.
+        The front view shows the yard as this camera sees it, under the picture of the house: set it where the picture was taken from. In the top and side views, drag the camera to move it and its round knob to aim it. Every 3-D effect, every game and the transitions play as the camera sees the yard; the shift only moves the view. 1-D effects run along their strings either way.
       </PropNote>
     </PropSection>
   );

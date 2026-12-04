@@ -253,7 +253,7 @@ export class Yard {
     this.decor = parts.filter((p) => p.fixture.kind === 'line' || p.fixture.kind === 'semicircle' || p.fixture.kind === 'custom').sort(byX);
     const roofXs = Array.from(this.roof.x);
     this.middle = roofXs.length ? (Math.min(...roofXs) + Math.max(...roofXs)) / 2 : stage.width / 2;
-    this.ground = stage.groundY;
+    this.ground = stage.viewGround;
     const lit: number[] = [];
     for (let i = 0; i < stage.pixelCount; i++) {
       if (!stage.active[i]) continue;
