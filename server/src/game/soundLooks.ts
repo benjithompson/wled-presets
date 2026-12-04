@@ -7,7 +7,8 @@ import type { Part, Yard } from './kit.ts';
 // The looks of Sound Waves (see sound.ts): each one turns what the phone hears (the Ear) into
 // light on the yard, every frame. They are as unlike each other as can be:
 //   Ripple     the sound rolls out from the middle as a wave and breaks into glitter at the edges:
-//              its color the pitch, its brightness the volume in detail, pale only near clipping.
+//              its color the pitch, its brightness the volume in detail, pale only near clipping;
+//              low sound rolls out slowly and broad, high sound races out in thin rings.
 //   Spectrum   an equalizer: every object is a bar of its own band, and the roof a mirrored
 //              analyzer with the bass in the middle.
 //   Fountains  every object is a fountain: light leaps up out of it to the music, and on each
@@ -104,16 +105,22 @@ const WHITE_MOST = 0.7;
  * voice, or the melody: red low through to blue high), its brightness the volume, following
  * every little change and pulling darker when the sound dips, so the wave shows the detail of
  * the music: music at a normal volume is in full color, and only the loudest moments, near
- * clipping, turn pale. Each beat sends a white-edged shockwave after it. On its way out the wave spends
- * itself: past the middle it thins and breaks up into glitter.
+ * clipping, turn pale. The pitch also sets how the sound travels: low sound rolls out slowly as
+ * a broad swell; high sound races out as narrow rings, the higher the faster and the thinner.
+ * Each beat sends a white-edged shockwave after it. On its way out the wave spends itself: past
+ * the middle it thins and breaks up into glitter.
  */
 export function ripple(r: Room): Look {
   const pos = r.stage.positions;
   const lit = r.lit;
-  /** Seconds for the wave to roll from the middle to the farthest LED. */
+  /** Seconds for low sound to roll from the middle to the farthest LED (the slowest)… */
   const TRAVEL = 1.5;
+  /** …and how many times faster the highest sound goes. */
+  const FASTEST = 2.8;
   /** The wave's memory: one sample this often. */
   const STEP = 1 / 120;
+  /** The wave seen along its way out, in this many steps from the middle (0) to the edge (1). */
+  const BINS = 400;
   /** Glitter: sparks a second per LED at a full wave, and how fast a spark fades. */
   const SPARK_RATE = 9;
   const SPARK_FADE = 7;
@@ -130,16 +137,27 @@ export function ripple(r: Room): Look {
   });
   for (let k = 0; k < away.length; k++) away[k] = (away[k] - near) / Math.max(1e-6, far - near);
 
-  // The wave's memory, newest at `head`: the pitch (its color), the level (its brightness, and
-  // pale when loud), how far the level stands out of the music around it (up or down), and the
-  // beats' shockwaves, as they left the middle.
+  /** How fast sound of a pitch rolls out (the edge per second): low as before, high up to FASTEST times that. */
+  const speedOf = (p: number) => (1 + (FASTEST - 1) * smooth(0.2, 1, p)) / TRAVEL;
+  /** How strongly sound of a pitch shows as rings (0: a smooth swell), how many leave the middle a second, and how thin they are. */
+  const ringsOf = (p: number) => smooth(0.25, 0.75, p);
+  const ringRate = (p: number) => 1 + 7 * smooth(0.15, 1, p);
+  const ringSharp = (p: number) => 2 + 10 * p;
+
+  // The wave's memory, newest at `head`: the pitch (its color and speed), the level (its
+  // brightness, and pale when loud), how far the level stands out of the music around it (up or
+  // down), the beats' shockwaves, and the rings' phase, as they left the middle.
+  const fields = 5;
+  const [PITCH, LEVEL, STAND, KICK, PHASE] = [0, 1, 2, 3, 4];
   const size = Math.ceil(TRAVEL / STEP) + 4;
-  const pitchAt = new Float32Array(size);
-  const levelAt = new Float32Array(size);
-  const standAt = new Float32Array(size);
-  const kickAt = new Float32Array(size);
+  const memory = Array.from({ length: fields }, () => new Float32Array(size));
   let head = 0;
   let due = 0;
+  let phase = 0;
+  // The wave along its way out, rebuilt each frame from the memory: each moment's sound is as far
+  // out as its speed has taken it.
+  const along = Array.from({ length: fields }, () => new Float32Array(BINS + 1));
+  const strength = new Float32Array(BINS + 1);
   // Glitter, per LED: how bright its spark is now, the pitch and level it carries and how white it is.
   const spark = new Float32Array(lit.length);
   const sparkPitch = new Float32Array(lit.length);
@@ -154,35 +172,69 @@ export function ripple(r: Room): Look {
    */
   const brightOf = (v: number, stand: number) => clamp(0.1 + 0.7 * v + 1.8 * stand, 0.03, 1.25);
 
-  /** The memory `delay` seconds back, between samples. */
-  function back(a: Float32Array, delay: number) {
-    const t = delay / STEP;
-    const k = Math.floor(t);
-    const f = t - k;
-    const i0 = (head - k + size * 2) % size;
-    const i1 = (i0 - 1 + size) % size;
-    return a[i0] + (a[i1] - a[i0]) * f;
+  /**
+   * Lays the memory out along the way: each sample is as far out as its age times its speed, and
+   * the stretch between two samples fills the steps between them. Where fast sound overtakes
+   * slow, the stronger shows.
+   */
+  function layOut() {
+    strength.fill(-1);
+    const at = (k: number) => (head - k + size) % size;
+    let r0 = 0;
+    for (let k = 0; k < size - 1; k++) {
+      const a = at(k);
+      const b = at(k + 1);
+      const r1 = (k + 1) * STEP * speedOf(memory[PITCH][b]);
+      const lo = Math.min(r0, r1);
+      const hi = Math.max(r0, r1);
+      if (lo <= 1) {
+        const from = Math.ceil(lo * BINS);
+        const to = Math.min(BINS, Math.floor(hi * BINS));
+        for (let q = from; q <= to; q++) {
+          const f = hi > lo ? (q / BINS - r0) / (r1 - r0) : 0;
+          const w = memory[LEVEL][a] + (memory[LEVEL][b] - memory[LEVEL][a]) * f + memory[KICK][a];
+          if (w <= strength[q]) continue;
+          strength[q] = w;
+          for (let m = 0; m < fields; m++) along[m][q] = memory[m][a] + (memory[m][b] - memory[m][a]) * f;
+        }
+      }
+      r0 = r1;
+    }
+    // Steps no sound has reached yet (just after the start) are quiet.
+    for (let q = 0; q <= BINS; q++) if (strength[q] < 0) for (let m = 0; m < fields; m++) along[m][q] = m === PITCH ? along[PITCH][Math.max(0, q - 1)] : 0;
+  }
+
+  /** The wave at `u` (0..1 of the way out): one field, between steps. */
+  function look(m: number, u: number) {
+    const t = u * BINS;
+    const q = Math.min(BINS - 1, Math.floor(t));
+    return along[m][q] + (along[m][q + 1] - along[m][q]) * (t - q);
   }
 
   return {
     draw(dt, ear, put) {
       for (due += dt; due >= STEP; due -= STEP) {
         head = (head + 1) % size;
-        pitchAt[head] = ear.pitch;
-        levelAt[head] = ear.fast;
-        standAt[head] = ear.fast - ear.average;
-        kickAt[head] = ear.kick;
+        phase += ringRate(ear.pitch) * STEP;
+        memory[PITCH][head] = ear.pitch;
+        memory[LEVEL][head] = ear.fast;
+        memory[STAND][head] = ear.fast - ear.average;
+        memory[KICK][head] = ear.kick;
+        memory[PHASE][head] = phase;
       }
+      layOut();
       const sparkKeep = Math.exp(-dt * SPARK_FADE);
       const sparkle = 0.55 + 0.9 * ear.treble;
       for (let k = 0; k < lit.length; k++) {
         const i = lit[k];
         const u = away[k];
-        const delay = u * TRAVEL;
-        const p = back(pitchAt, delay);
-        const v = back(levelAt, delay);
-        const s = brightOf(v, back(standAt, delay));
-        const hit = back(kickAt, delay);
+        const p = look(PITCH, u);
+        const v = look(LEVEL, u);
+        const hit = look(KICK, u);
+        // High sound shows as thin rings, brighter on the ring and dim between them.
+        const ring = ringsOf(p);
+        const shape = ring > 0.01 ? (0.5 + 0.5 * Math.cos(2 * Math.PI * look(PHASE, u))) ** ringSharp(p) : 0;
+        const s = brightOf(v, look(STAND, u)) * (1 - ring + ring * (0.15 + 1.8 * shape));
         // The wave is whole in the middle and thins on its way out, where glitter takes over.
         const whole = 1 - smooth(0.22, 0.82, u);
         const spent = 1 - 0.4 * u;
