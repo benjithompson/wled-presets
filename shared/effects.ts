@@ -8,7 +8,7 @@
 // noise fields and hundreds of particles. Keep this file free of Node and DOM APIs.
 
 import { clamp, clamp01, ease, fract, fromHex, mix, seededRandom, smooth, toBytes, WHITE, type Rgb } from './color.ts';
-import { activeLeds, isLine, segmentLeds, type Fixture, type FixtureKind, type Layout, type Stage, type StageFixture } from './layout.ts';
+import { activeLeds, isLine, MAX_PITCH, MAX_YAW, segmentLeds, type Fixture, type FixtureKind, type FrontView, type Layout, type Stage, type StageFixture } from './layout.ts';
 
 export type Direction = 'right' | 'left' | 'up' | 'down' | 'toward' | 'away' | 'out' | 'in';
 
@@ -648,9 +648,10 @@ export interface Space {
   /** The kind of each object of the space. */
   kinds?: FixtureKind[];
   /**
-   * The same LEDs as someone in the street sees them: in perspective, so what is further back
-   * draws in toward the middle of the house at eye height, and what is nearer the street spreads
-   * out. On the front wall nothing moves. A line that runs straight away from the street, which
+   * The same LEDs as someone in the street sees them, from where the front view looks at the
+   * yard (its angle and distance, Layout.frontView): in perspective, so what is further back
+   * draws in toward the middle of the house, and what is nearer the street spreads out. Straight
+   * on, nothing on the front wall moves. A line that runs straight away from the street, which
    * the plain front view squeezes into one spot (every LED of it the same color, so it flashes
    * all at once), becomes a line of the picture. Picture effects play on it from the front.
    * Left out: no real places to see (the same as the space itself).
@@ -675,7 +676,7 @@ export function lineSpace(n: number): Space {
  * objects, it also says which object each LED is on (see partsOf).
  */
 export function stageSpace(
-  stage: Pick<Stage, 'positions3'> & Partial<Pick<Stage, 'scale' | 'groundY'>> & { fixtures?: readonly Pick<StageFixture, 'offset' | 'count' | 'kind'>[] },
+  stage: Pick<Stage, 'positions3'> & Partial<Pick<Stage, 'scale' | 'groundY' | 'width' | 'frontView'>> & { fixtures?: readonly Pick<StageFixture, 'offset' | 'count' | 'kind'>[] },
   leds: ArrayLike<number>,
   box: ArrayLike<number> = leds
 ): Space {
@@ -708,7 +709,7 @@ export function stageSpace(
     sp.kinds = kinds;
   }
   if (stage.scale && stage.groundY !== undefined && box.length) {
-    const street = boxSpace(streetPositions(stage.positions3, box, stage.scale, stage.groundY), leds, box);
+    const street = boxSpace(streetPositions(stage.positions3, box, stage.scale, stage.groundY, stage.width ?? 0, stage.frontView), leds, box);
     street.part = sp.part;
     street.kinds = sp.kinds;
     sp.street = street;
@@ -717,40 +718,64 @@ export function stageSpace(
 }
 
 /**
- * Stage positions (layout units) as seen by someone in the street (see Space.street): standing
- * in front of the middle of `box` at eye height, in front of the yard's front-most light by
- * STREET meters or the yard's width, whichever is more.
+ * Stage positions (layout units) as seen by someone in the street (see Space.street), x and y
+ * on the screen and z toward them. They look from where the front view looks (Layout.frontView):
+ * turned about the middle of the front wall at the ground, and from its distance; with no
+ * distance set, from in front of the middle of `box` at eye height, in front of the yard's
+ * front-most light by STREET meters or the yard's width, whichever is more.
  */
-function streetPositions(P: Float32Array, box: ArrayLike<number>, scale: number, groundY: number): Float32Array {
+function streetPositions(P: Float32Array, box: ArrayLike<number>, scale: number, groundY: number, width: number, view: FrontView | undefined): Float32Array {
   const count = P.length / 3;
-  let front = 0;
-  let left = Infinity;
-  let right = -Infinity;
-  for (let i = 0; i < count; i++) {
-    front = Math.max(front, P[i * 3 + 2]);
-    left = Math.min(left, P[i * 3]);
-    right = Math.max(right, P[i * 3]);
-  }
-  let bx0 = Infinity;
-  let bx1 = -Infinity;
-  for (let j = 0; j < box.length; j++) {
-    const x = P[box[j] * 3];
-    if (x < bx0) bx0 = x;
-    if (x > bx1) bx1 = x;
-  }
-  const D = front + Math.max(STREET * scale, right - left);
-  const vx = (bx0 + bx1) / 2;
-  // y runs down: the eye is above the ground.
-  const vy = groundY - EYE * scale;
   const out = new Float32Array(P.length);
+  // Turned: into the camera's frame (right, down, toward it), about the pivot.
+  const px = width / 2;
+  const t = (Math.max(-MAX_YAW, Math.min(MAX_YAW, view?.yaw ?? 0)) * Math.PI) / 180;
+  const p = (Math.max(0, Math.min(MAX_PITCH, view?.pitch ?? 0)) * Math.PI) / 180;
+  const [st, ct, sp, cp] = [Math.sin(t), Math.cos(t), Math.sin(p), Math.cos(p)];
   for (let i = 0; i < count; i++) {
     const k = i * 3;
-    const z = P[k + 2];
-    // D - z is at least the gap in front of the front-most light.
-    const s = D / (D - z);
-    out[k] = vx + (P[k] - vx) * s;
-    out[k + 1] = vy + (P[k + 1] - vy) * s;
-    out[k + 2] = z;
+    const dx = P[k] - px;
+    const dy = P[k + 1] - groundY;
+    const dz = P[k + 2];
+    out[k] = px + ct * dx - st * dz;
+    out[k + 1] = groundY + st * sp * dx + cp * dy + ct * sp * dz;
+    out[k + 2] = st * cp * dx - sp * dy + ct * cp * dz;
+  }
+  // In perspective: from the front view's own distance (toward its pivot), or from the street.
+  let D: number;
+  let vx: number;
+  let vy: number;
+  if (view?.distance && view.distance > 0) {
+    D = view.distance;
+    vx = px;
+    vy = groundY;
+  } else {
+    let front = 0;
+    let left = Infinity;
+    let right = -Infinity;
+    for (let i = 0; i < count; i++) {
+      front = Math.max(front, out[i * 3 + 2]);
+      left = Math.min(left, out[i * 3]);
+      right = Math.max(right, out[i * 3]);
+    }
+    let bx0 = Infinity;
+    let bx1 = -Infinity;
+    for (let j = 0; j < box.length; j++) {
+      const x = out[box[j] * 3];
+      if (x < bx0) bx0 = x;
+      if (x > bx1) bx1 = x;
+    }
+    D = front + Math.max(STREET * scale, right - left);
+    vx = (bx0 + bx1) / 2;
+    // y runs down: the eye is above the ground.
+    vy = groundY - EYE * scale;
+  }
+  for (let i = 0; i < count; i++) {
+    const k = i * 3;
+    // Close to the camera, things stop growing (as in the front view).
+    const s = D / Math.max(D * 0.05, D - out[k + 2]);
+    out[k] = vx + (out[k] - vx) * s;
+    out[k + 1] = vy + (out[k + 1] - vy) * s;
   }
   return out;
 }

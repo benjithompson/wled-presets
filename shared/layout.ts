@@ -2000,6 +2000,8 @@ export interface Stage {
   roofCorners: number[];
   /** 1 for each stage LED in use, 0 for LEDs in skipped segments (they stay dark). */
   active: Uint8Array;
+  /** Where the front view looks at the yard from: picture effects are seen from there (see Space.street). */
+  frontView?: FrontView;
 }
 
 /**
@@ -2038,7 +2040,8 @@ export function buildStage(layout: Layout, area?: GameArea | null): Stage {
     fixtures: area?.exclude?.length ? fixtures.filter((f) => !area.exclude!.includes(f.id)) : fixtures,
     roofPath: path,
     roofCorners: corners,
-    active: activeMask
+    active: activeMask,
+    ...(layout.frontView ? { frontView: layout.frontView } : {})
   };
 }
 
@@ -2410,11 +2413,12 @@ let hiddenCache: { layout: Layout; area: string; key: string; hidden: Map<string
 
 /**
  * A text that changes when the yard's shape or its LEDs change (where they are, how many, which
- * device and LED numbers), and not when only effects or names do. Caches of things built from a
+ * device and LED numbers) or where the front view looks from (picture effects follow it), and
+ * not when only effects or names do. Caches of things built from a
  * layout (a Stage, its device maps) key on it, as editors send a new layout object each time.
  */
 export function layoutShapeKey(layout: Layout): string {
-  return JSON.stringify([layout.width, layout.height, layout.scale, layout.groundY, layout.fixtures.map(({ effect: _e, segmentEffects: _s, name: _n, locked: _l, ...f }) => f)]);
+  return JSON.stringify([layout.width, layout.height, layout.scale, layout.groundY, layout.frontView ?? null, layout.fixtures.map(({ effect: _e, segmentEffects: _s, name: _n, locked: _l, ...f }) => f)]);
 }
 
 /**

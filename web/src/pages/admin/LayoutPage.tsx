@@ -4766,7 +4766,7 @@ function FrontViewProps({ layout, m, onChange }: { layout: Layout; m: Measure; o
       </PropRow>
       <PropNote>
         Set where the picture of the house was taken from, and the whole yard turns under it so the objects line up with the picture: a roofline down the side of the house, the trees in front of it. The
-        yard turns about the middle of the front wall at the ground. Shift it to slide the yard left or right into place without changing the angle. It only changes how the front view (and the yard on the public page) looks: effects and games are the same.
+        yard turns about the middle of the front wall at the ground. Shift it to slide the yard left or right into place without changing the angle. Effects drawn as a picture from the street (equalizer, digital rain, hologram…) are seen from this angle and distance too; the shift only moves the view, and games are the same.
       </PropNote>
     </PropSection>
   );
