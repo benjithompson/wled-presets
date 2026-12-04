@@ -235,3 +235,27 @@ export function switchProjection(c: YardCamera, to: CameraProjection, l: Pick<La
   }
   return { ...c, projection: to, width: Math.round((W * d0) / v.f!) };
 }
+
+/**
+ * Stage positions (x, y, z each, layout units) turned into a camera's frame (see cameraBasis)
+ * about `pivot` (the middle of the front wall at the ground): x to the right in its picture, y
+ * down in it, z toward it. Distances stay as they are. So an effect or a transition that runs
+ * left to right runs across the camera's picture.
+ */
+export function framePositions(P: ArrayLike<number>, b: { right: Vec; down: Vec; back: Vec }, pivot: { x: number; y: number }): Float32Array {
+  const out = new Float32Array(P.length);
+  for (let k = 0; k < P.length; k += 3) {
+    const dx = P[k] - pivot.x;
+    const dy = P[k + 1] - pivot.y;
+    const dz = P[k + 2];
+    out[k] = pivot.x + b.right[0] * dx + b.right[1] * dy + b.right[2] * dz;
+    out[k + 1] = pivot.y + b.down[0] * dx + b.down[1] * dy + b.down[2] * dz;
+    out[k + 2] = b.back[0] * dx + b.back[1] * dy + b.back[2] * dz;
+  }
+  return out;
+}
+
+/** A stage's LED positions in its camera's frame (see framePositions), or as they are without one. */
+export function stageFrame(stage: { positions3: Float32Array; width: number; groundY: number; camera?: YardCamera }): Float32Array {
+  return stage.camera ? framePositions(stage.positions3, cameraBasis(stage.camera), { x: stage.width / 2, y: stage.groundY }) : stage.positions3;
+}

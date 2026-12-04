@@ -450,6 +450,31 @@ describe('picture effects seen from the street', () => {
     iso.y.forEach((y, i) => expect(y).toBeCloseTo(none.y[i], 5));
   });
 
+  it('every 3-D effect plays in the camera’s frame: across its picture, up it and toward it', () => {
+    // An isometric camera turned 40°: the side of the house now runs across the picture.
+    const camera = { ...plainCamera(layout, 136, 1200), yaw: 40 };
+    const turned = buildStage({ ...layout, camera });
+    const cam = frontCamera({ ...layout, camera })!;
+    const wash = { ...defaultSettings('wash'), intensity: 0, brightness: 1, direction: 'right' as const };
+    const play = (st: typeof stage) => {
+      const out = new Float32Array(st.pixelCount * 3);
+      new EffectScene(st, layout, { [YARD]: wash }).update(0, out);
+      return out;
+    };
+    const plain = play(stage);
+    const seen = play(turned);
+    const [back, corner] = [side[0], side[side.length - 1]];
+    // Straight on, the side is one color; through the camera, it runs across the picture, so the wash changes along it.
+    expect(rgb(plain, back)).toEqual(rgb(plain, corner));
+    expect(rgb(seen, back)).not.toEqual(rgb(seen, corner));
+    // LEDs the camera sees at the same place across its picture get the same color.
+    const u = (i: number) => project(cam, stage.positions3[i * 3], stage.positions3[i * 3 + 1], stage.positions3[i * 3 + 2]).u;
+    const roofLeds = side.concat(wall);
+    const pair = roofLeds.flatMap((a) => roofLeds.filter((b) => b !== a && Math.abs(u(a) - u(b)) < 0.5 && Math.abs(stage.positions3[a * 3 + 2] - stage.positions3[b * 3 + 2]) > 100).map((b) => [a, b]))[0];
+    expect(pair).toBeDefined();
+    rgb(seen, pair[0]).forEach((c, k) => expect(c).toBeCloseTo(rgb(seen, pair[1])[k], 1));
+  });
+
   it('do not light such a line all at once', () => {
     // Equalizer bars light by where an LED is in the picture: straight on, the whole side was one color.
     const scene = new EffectScene(stage, layout, { [YARD]: { ...defaultSettings('equalizer'), brightness: 1 } });
