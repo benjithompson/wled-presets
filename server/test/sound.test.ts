@@ -47,14 +47,15 @@ describe('Sound Waves', () => {
     const v = visualizer();
     expect(v.middle.length).toBeGreaterThan(5);
     expect(v.edge.length).toBeGreaterThan(5);
-    hear(v, { level: 0 }, 2);
-    hear(v, { level: 1, bass: 1, beat: true }, 0.1);
-    hear(v, { level: 1 }, 0.1);
+    // Low sound: it rolls out slowly.
+    hear(v, { level: 0, pitch: 0 }, 2);
+    hear(v, { level: 1, bass: 1, beat: true, pitch: 0 }, 0.1);
+    hear(v, { level: 1, pitch: 0 }, 0.1);
     const now = v.frame.data.slice();
     expect(mean(now, v.middle)).toBeGreaterThan(0.5);
     expect(share(now, v.edge)).toBeLessThan(0.05);
     // The sound stops: a moment later the middle has gone quiet, and the wave reaches the edges.
-    hear(v, { level: 0 }, 1.2);
+    hear(v, { level: 0, pitch: 0 }, 1.2);
     const later = v.frame.data.slice();
     expect(mean(later, v.middle)).toBeLessThan(mean(now, v.middle) * 0.3);
     expect(share(later, v.edge)).toBeGreaterThan(0.05);
@@ -122,6 +123,36 @@ describe('Sound Waves', () => {
     };
     expect(sung(0).r).toBeGreaterThan(sung(0).b * 3);
     expect(sung(1).b).toBeGreaterThan(sung(1).r * 3);
+  });
+
+  it('sends high sound out faster, in narrow rings; low sound slower, as a broad swell', () => {
+    /** How far out a short burst at a pitch has got after `after` seconds: the share of the way to the farthest LEDs, where it is brightest. */
+    const front = (pitch: number, after: number) => {
+      seedRandom(6);
+      const v = visualizer();
+      hear(v, { level: 0, pitch }, 2);
+      hear(v, { level: 1, pitch }, 0.1);
+      hear(v, { level: 0, pitch }, after);
+      let best = -1;
+      let at = 0;
+      for (let q = 0; q < 10; q++) {
+        const leds = v.ring(q / 10, (q + 1) / 10);
+        if (leds.length && mean(v.frame.data, leds) > best) [best, at] = [mean(v.frame.data, leds), q / 10];
+      }
+      return at;
+    };
+    expect(front(1, 0.25)).toBeGreaterThan(front(0, 0.25) + 0.15);
+    /** A steady tone at a pitch: how much the brightness rises and falls from the middle out (brightest over dimmest). */
+    const rings = (pitch: number) => {
+      seedRandom(7);
+      const v = visualizer();
+      hear(v, { level: 0.7, pitch }, 2);
+      const steps = 16;
+      const b = Array.from({ length: steps }, (_, q) => v.ring((q / steps) * 0.4, ((q + 1) / steps) * 0.4)).filter((leds) => leds.length).map((leds) => mean(v.frame.data, leds));
+      return Math.max(...b) / Math.min(...b);
+    };
+    expect(rings(0)).toBeLessThan(1.6);
+    expect(rings(1)).toBeGreaterThan(4);
   });
 
   it('shows the small changes: a level that wavers a little makes the wave pulse', () => {
