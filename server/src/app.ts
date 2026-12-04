@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { secureHeaders } from 'hono/secure-headers';
 import { streamSSE } from 'hono/streaming';
+import { steadyWriter } from './steadyStream.ts';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { z } from 'zod';
 import { FRAME_RATE, type BackupFile, type DiscoveredDevice, type Scene, type SessionInfo } from '../../shared/types.ts';
@@ -34,7 +35,7 @@ import { HA_KELVIN, haId, isHaId, isSwitchable } from '../../shared/homeAssistan
 import { activePeriods, IDLE_MINUTES, isClockTime, isTimeZone, ACTION_MODES, isActionTarget, KELVIN, MAX_ACTIONS, MAX_PERIODS, OFFSET_MINUTES, PERIOD_NAME_MAX, sameTime, scheduleRuns } from '../../shared/schedule.ts';
 import type { LayoutPreview, SequencePreviewRequest } from './layoutPreview.ts';
 import { deleteBackground, effectsSchema, layoutSchema, layoutShape, readBackground, readLayout, saveBackground, writeLayout } from './layoutStore.ts';
-import { normalizeHost, wled } from './wled.ts';
+import { deviceHost, normalizeHost, wled } from './wled.ts';
 import { readAudio, removeAudio, sequenceInput, writeAudio } from './sequenceStore.ts';
 import { summarize } from '../../shared/sequence.ts';
 import { deviceKey, keyDevice } from '../../shared/effects.ts';
@@ -59,9 +60,25 @@ export interface AppDeps {
   ha?: HomeAssistant;
 }
 
+/** A WLED settings change for the log: passwords and keys (an MQTT password, say) left out. */
+function withoutSecrets(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(withoutSecrets);
+  if (!v || typeof v !== 'object') return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, /ps[kw]|pass|pwd|key|token|secret/i.test(k) ? '•••' : withoutSecrets(x)]));
+}
+
 const deviceInput = z.object({
   name: z.string().trim().max(100).default(''),
-  host: z.string().trim().min(1, 'Host is required').max(255).transform(normalizeHost),
+  host: z
+    .string()
+    .trim()
+    .min(1, 'Host is required')
+    .max(255)
+    .transform((v, ctx) => {
+      const h = deviceHost(v);
+      if (h == null) ctx.addIssue({ code: 'custom', message: 'Use an IP address or a host name, such as 192.168.1.50 (the port goes in its own box)' });
+      return h ?? '';
+    }),
   port: z.coerce.number().int().min(1).max(65535).default(80),
   enabled: z.boolean().default(true)
 });
@@ -180,18 +197,19 @@ const layoutFileInput = z.preprocess(
 
 const backupInput = z.object({
   version: z.number().optional(),
-  devices: z.array(z.object({ id: z.string(), host: z.string(), port: z.number().optional() })).optional(),
+  devices: z.array(z.object({ id: z.string().max(64), host: z.string().max(255), port: z.number().optional() })).max(256).optional(),
+  // As the scene editor allows (see sceneInput): everyone gets the scenes' names.
   publicPresets: z.array(
     z.object({
-      id: z.string().min(1),
-      name: z.string().trim().min(1),
+      id: z.string().min(1).max(64),
+      name: z.string().trim().min(1).max(100),
       sortOrder: z.number().optional(),
-      devicePresets: z.record(z.string(), z.coerce.number()).default({}),
+      devicePresets: z.record(z.string().max(64), z.coerce.number().int().min(1).max(250)).default({}),
       effects: effectsSchema.optional().catch(undefined),
       sequenceId: z.string().max(64).nullable().optional().catch(undefined),
       playlist: playlistSchema.nullable().optional().catch(undefined)
     })
-  )
+  ).max(500)
 });
 
 /** A new admin password: long, and not one from the examples (the site is on the internet). */
@@ -274,7 +292,25 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
         styleSrc: ["'self'", "'unsafe-inline'"],
         connectSrc: ["'self'"],
         mediaSrc: ["'self'", 'blob:'],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
         frameAncestors: ["'none'"]
+      },
+      xFrameOptions: 'DENY',
+      // What the pages use (the microphone for Sound Waves, the camera and the location in the
+      // admin console), for this site only; the rest for nobody.
+      permissionsPolicy: {
+        camera: ['self'],
+        microphone: ['self'],
+        geolocation: ['self'],
+        usb: [],
+        serial: [],
+        bluetooth: [],
+        hid: [],
+        midi: [],
+        payment: [],
+        displayCapture: []
       },
       // The app is usually served over plain HTTP on a LAN.
       strictTransportSecurity: false,
@@ -324,6 +360,7 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
   const loginLimiter = rateLimit({ windowMs: 15 * 60_000, max: 20, clientIp });
   // Open event streams: a few tabs per address, and not every socket the server has.
   const streams = new ConnectionLimit(20, 2000);
+  const yardViews = new ConnectionLimit(2, PUBLIC_YARD_VIEWERS.max);
 
   // ---------------- Public ----------------
 
@@ -338,13 +375,14 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     if (!release) return c.json({ error: 'Too many open pages from your address' }, 429);
     return streamSSE(c, async (stream) => {
       stream.onAbort(release);
+      const write = steadyWriter(stream, c);
       let timer: NodeJS.Timeout | null = null;
       const send = () => {
         if (timer) return;
         // Coalesce bursts (for example many devices changing at once) into one message.
         timer = setTimeout(() => {
           timer = null;
-          void stream.writeSSE({ event: 'state', data: JSON.stringify(lights.publicState()) });
+          write({ event: 'state', data: JSON.stringify(lights.publicState()) });
         }, 50);
       };
       // This visitor's view of the line: who has the lights, and their place.
@@ -353,14 +391,14 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
         if (!line) return;
         const v = JSON.stringify(line.view(me));
         if (v === lastLine) return;
-        lastLine = v;
-        void stream.writeSSE({ event: 'line', data: v });
+        // Left out (the page is behind): it goes with the next change.
+        if (write({ event: 'line', data: v })) lastLine = v;
       };
       bus.on('state', send);
       bus.on('line', sendLine);
       await stream.writeSSE({ event: 'state', data: JSON.stringify(lights.publicState()) });
       sendLine();
-      const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }), 25_000);
+      const ping = setInterval(() => write({ event: 'ping', data: '' }), 25_000);
       await new Promise<void>((resolve) => stream.onAbort(resolve));
       clearInterval(ping);
       if (timer) clearTimeout(timer);
@@ -377,13 +415,14 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     if (!release) return c.json({ error: 'Too many open pages from your address' }, 429);
     return streamSSE(c, async (stream) => {
       stream.onAbort(release);
-      const stop = roof.watch((e) => void stream.writeSSE(e).catch(() => {}));
+      const write = steadyWriter(stream, c);
+      const stop = roof.watch((e) => void write(e));
       if (!stop) {
         await stream.writeSSE({ event: 'busy', data: '' });
         release();
         return;
       }
-      const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }).catch(() => {}), 25_000);
+      const ping = setInterval(() => write({ event: 'ping', data: '' }), 25_000);
       await new Promise<void>((resolve) => stream.onAbort(resolve));
       clearInterval(ping);
       stop();
@@ -397,17 +436,24 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
   app.get('/api/yard', publicLimiter, (c) => {
     if (!yard) return c.json({ error: 'No yard view' }, 404);
     const ip = clientIp(c);
-    const release = streams.take(ip, isLoopbackIp(ip));
-    if (!release) return c.json({ error: 'Too many open pages from your address' }, 429);
+    // The viewers' places are few: one address takes at most a couple of them.
+    const releaseView = yardViews.take(ip, isLoopbackIp(ip));
+    const releaseStream = releaseView && streams.take(ip, isLoopbackIp(ip));
+    if (!releaseStream) {
+      releaseView?.();
+      return c.json({ error: 'Too many open pages from your address' }, 429);
+    }
+    const release = () => (releaseView!(), releaseStream());
     return streamSSE(c, async (stream) => {
       stream.onAbort(release);
-      const stop = yard.watch((e) => void stream.writeSSE(e).catch(() => {}), PUBLIC_YARD_VIEWERS);
+      const write = steadyWriter(stream, c);
+      const stop = yard.watch((e) => void write(e), PUBLIC_YARD_VIEWERS);
       if (!stop) {
         await stream.writeSSE({ event: 'busy', data: '' });
         release();
         return;
       }
-      const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }).catch(() => {}), 25_000);
+      const ping = setInterval(() => write({ event: 'ping', data: '' }), 25_000);
       await new Promise<void>((resolve) => stream.onAbort(resolve));
       clearInterval(ping);
       stop();
@@ -521,6 +567,10 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
   app.post('/api/auth/login', loginLimiter, async (c) => {
     const { username, password } = await body(c, z.object({ username: z.string().min(1).max(100), password: z.string().min(1).max(1000) }));
     const r = await auth.login(c, username, password, signInFrom(c));
+    if (r.ok === false && r.busy) {
+      c.header('Retry-After', '2');
+      return c.json({ error: 'Many people are signing in right now. Try again in a moment.' }, 503);
+    }
     if (r.ok === false && r.retryIn) return tooMany(c, r.retryIn);
     if (r.ok === false) {
       lights.log('warn', 'admin', `Failed sign-in for "${username.slice(0, 40)}"`, null, actor(c));
@@ -568,6 +618,13 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
 
   const admin = new Hono<AuthEnv>();
   admin.use('*', sameOrigin(), auth.require());
+  // Signed in, bodies can be large, but not without end: an audio file, a layout file with its
+  // pictures, or anything else.
+  admin.use('*', (c, next) => {
+    const p = c.req.path;
+    const max = p.endsWith('/audio') ? 81 : p.endsWith('/layout/import') ? 40 : 16;
+    return limitBody(max * 1024 * 1024)(c, next);
+  });
 
   // The whole yard as it is now, LED by LED, for the live view (a picture of the lights, not the editor).
   admin.get('/yard', (c) => {
@@ -577,13 +634,14 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     if (!release) return c.json({ error: 'Too many open pages from your address' }, 429);
     return streamSSE(c, async (stream) => {
       stream.onAbort(release);
-      const stop = yard.watch((e) => void stream.writeSSE(e).catch(() => {}));
+      const write = steadyWriter(stream, c);
+      const stop = yard.watch((e) => void write(e));
       if (!stop) {
         await stream.writeSSE({ event: 'busy', data: '' });
         release();
         return;
       }
-      const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }).catch(() => {}), 25_000);
+      const ping = setInterval(() => write({ event: 'ping', data: '' }), 25_000);
       await new Promise<void>((resolve) => stream.onAbort(resolve));
       clearInterval(ping);
       stop();
@@ -654,6 +712,9 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     const input = await body(c, haInput);
     for (const id of Object.keys(input.plugs)) if (!db.getDevice(id)) throw new HttpError(400, 'Unknown device');
     const before = h.settings();
+    // The token goes only to the address it was given for: a new address needs it again, so a
+    // stolen session cannot send it somewhere else.
+    if (input.url !== before.url && input.token === undefined && h.hasToken()) throw new HttpError(400, 'Enter the access token again for the new address');
     // A plug is not also a light.
     const plugs = new Set(Object.values(input.plugs));
     h.save({ url: input.url, plugs: input.plugs, lights: (input.lights ?? before.lights).filter((id) => !plugs.has(id)), disabled: before.disabled, white: input.white ?? before.white }, input.token);
@@ -925,7 +986,7 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     // WLED sets up changed LED outputs on its next loop, after it has answered.
     await new Promise((done) => setTimeout(done, WLED_SETTLE_MS));
     const after = await wled.config(device);
-    lights.log('info', 'config', `WLED settings of "${device.name}" changed (${Object.keys(patch).join(', ')})`, patch, actor(c));
+    lights.log('info', 'config', `WLED settings of "${device.name}" changed (${Object.keys(patch).join(', ')})`, withoutSecrets(patch), actor(c));
     await lights.settingsChanged(device.id);
     bus.emit('devices');
     return c.json({ config: after.ok ? after.data : null, unapplied: after.ok ? unappliedPaths(patch, after.data) : [] });
@@ -962,7 +1023,7 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
   });
 
   admin.post('/discover', async (c) => {
-    const { subnets } = await body(c, z.object({ subnets: z.array(z.string().refine(isValidCidr, 'Invalid subnet')).optional() }));
+    const { subnets } = await body(c, z.object({ subnets: z.array(z.string().max(64).refine(isValidCidr, 'Invalid subnet')).max(16).optional() }));
     const effective = subnets?.length ? subnets : config.discoverySubnets.length ? config.discoverySubnets : readSettings(db).discoverySubnets;
     lights.log('info', 'discovery', `Discovery started${effective.length ? ` on ${effective.join(', ')}` : ' on local networks'}`, null, actor(c));
     const found = await discover({ subnets: effective, hosts: config.discoveryHosts, ports: config.discoveryPorts, log: config.discoveryDebug ? (m) => console.log(`[discovery] ${m}`) : undefined });
@@ -1465,13 +1526,14 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
 
   admin.get('/events', (c) =>
     streamSSE(c, async (stream) => {
-      const onLog = () => void stream.writeSSE({ event: 'log', data: '' });
-      const onDevices = () => void stream.writeSSE({ event: 'devices', data: '' });
-      const onState = () => void stream.writeSSE({ event: 'state', data: '' });
+      const write = steadyWriter(stream, c);
+      const onLog = () => void write({ event: 'log', data: '' });
+      const onDevices = () => void write({ event: 'devices', data: '' });
+      const onState = () => void write({ event: 'state', data: '' });
       bus.on('log', onLog);
       bus.on('devices', onDevices);
       bus.on('state', onState);
-      const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }), 25_000);
+      const ping = setInterval(() => write({ event: 'ping', data: '' }), 25_000);
       await new Promise<void>((resolve) => stream.onAbort(resolve));
       clearInterval(ping);
       bus.off('log', onLog);
@@ -1486,16 +1548,18 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
   // ---------------- Web client ----------------
 
   if (fs.existsSync(config.webDir)) {
-    app.use(
-      '/assets/*',
-      serveStatic({
-        root: config.webDir,
-        onFound: (_p, c) => {
-          c.header('Cache-Control', 'public, max-age=31536000, immutable');
-        }
-      })
-    );
-    app.use('*', serveStatic({ root: config.webDir }));
+    // Built files have their content's hash in their names: they never change. (Set after the
+    // file is served: serveStatic's onFound comes too late for a header.)
+    app.use('/assets/*', async (c, next) => {
+      await next();
+      if (c.res.ok) c.header('Cache-Control', 'public, max-age=31536000, immutable');
+    });
+    // The page itself (at / too) is asked for again each time, so a new version, a security fix
+    // say, reaches every browser at once (below).
+    const files = serveStatic({ root: config.webDir });
+    app.use('*', (c, next) => (c.req.path === '/' || c.req.path === '/index.html' ? next() : files(c, next)));
+    // A built file that is not there (an old page asking for the last version's) is not the page.
+    app.get('/assets/*', (c) => c.text('Not found', 404));
     const indexHtml = fs.readFileSync(path.join(config.webDir, 'index.html'), 'utf8');
     app.get('*', (c) => {
       c.header('Cache-Control', 'no-cache');

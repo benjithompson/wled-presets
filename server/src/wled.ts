@@ -1,4 +1,5 @@
 import type { DeviceInfo, DevicePreset } from '../../shared/types.ts';
+import net from 'node:net';
 import { presetLook } from './presetLook.ts';
 
 export interface Endpoint {
@@ -44,9 +45,21 @@ export function normalizeHost(host: string): string {
     .replace(/\/.*$/, '');
 }
 
+/**
+ * A device's address, as an admin typed it (see normalizeHost), checked: an IP address or a host
+ * name, and nothing else (no port, path or query hidden in it: the port has its own field). The
+ * brackets around an IPv6 address are taken off. Null: not an address.
+ */
+export function deviceHost(host: string): string | null {
+  const h = normalizeHost(host).replace(/^\[(.*)\]$/, '$1');
+  if (net.isIP(h)) return h;
+  return /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/.test(h) ? h : null;
+}
+
 export function baseUrl({ host, port }: Endpoint): string {
-  const h = normalizeHost(host);
-  const bracketed = h.includes(':') && !h.startsWith('[') ? `[${h}]` : h;
+  // Not an address (saved before addresses were checked): it goes nowhere.
+  const h = deviceHost(host) ?? 'invalid.';
+  const bracketed = h.includes(':') ? `[${h}]` : h;
   return port && port !== 80 ? `http://${bracketed}:${port}` : `http://${bracketed}`;
 }
 
@@ -60,6 +73,8 @@ export async function requestJson<T = unknown>(
       method,
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
+      // A device answers itself: it is not sent on somewhere else.
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs)
     });
     const text = await res.text();
@@ -80,7 +95,7 @@ export async function requestJson<T = unknown>(
 /** A text answer (WLED's settings scripts are JavaScript, not JSON). */
 export async function requestText(url: string, timeoutMs = 3000): Promise<FetchResult<string>> {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
     const text = await res.text();
     return res.ok ? { ok: true, status: res.status, data: text } : { ok: false, status: res.status, error: `HTTP ${res.status}` };
   } catch (e) {

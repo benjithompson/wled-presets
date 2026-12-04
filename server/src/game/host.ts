@@ -6,7 +6,7 @@ import { SequencePlayer, type Sequence } from '../../../shared/sequence.ts';
 import { Crossover, pickTransition, type SceneTransition } from '../../../shared/transitions.ts';
 import { buildStage, CONTROL_ID, gameAreaFor, type GameArea, type GameInfo, type GameStatus, type Layout, type Stage } from '../../../shared/layout.ts';
 import { GAME_CATALOG, type GameId, type PlayMessage } from '../../../shared/games.ts';
-import { endRun, nameScore, pendingInitials, removeScore, scoreboard } from './kit.ts';
+import { cleanInitials, endRun, nameScore, pendingInitials, removeScore, scoreboard } from './kit.ts';
 import { DEFAULT_LINE } from '../../../shared/line.ts';
 import { Line, type Visitor } from '../line.ts';
 import { cascadeGame } from './cascade.ts';
@@ -91,6 +91,14 @@ const MAX_MESSAGE_BYTES = 4096;
  */
 const MESSAGES_PER_SECOND = 60;
 const CLOSE_AT_MESSAGES_PER_SECOND = 300;
+/** What a page may send (see PlayMessage); anything else is dropped before it costs anything. */
+const MESSAGE_TYPES = new Set(['start', 'accept', 'leaveLine', 'stop', 'leave', 'input', 'setting', 'initials', 'paint', 'sound']);
+/**
+ * The least time between two status messages to every page. Each one is worked out for every
+ * page, so pages sending many messages (or opening and closing many sockets) cost one at most
+ * this often, and the lights' frames keep their time.
+ */
+const STATUS_GAP_MS = 40;
 
 /** Who a browser is: a visitor id from its cookie (so a reload keeps its place in line), and whether an admin. */
 export type Identify = (req: IncomingMessage) => Visitor | null;
@@ -253,7 +261,14 @@ export class GameHost implements FrameSource {
    */
   attach(server: Server, path: string, identify?: Identify, admit?: (req: IncomingMessage) => (() => void) | null) {
     server.on('upgrade', (req: IncomingMessage, socket, head) => {
-      if (!req.url || new URL(req.url, 'http://x').pathname !== path) return;
+      // A path that is no URL at all ("//[") would throw here, outside any handler: the server would stop.
+      let url: URL;
+      try {
+        url = new URL(req.url ?? '', 'http://x');
+      } catch {
+        return;
+      }
+      if (url.pathname !== path) return;
       const release = admit ? admit(req) : () => {};
       if (!release) {
         socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
@@ -262,7 +277,7 @@ export class GameHost implements FrameSource {
       }
       socket.once('close', release);
       // ?frames=deflate: the browser takes compressed frames (see ViewStream).
-      const deflate = new URL(req.url, 'http://x').searchParams.get('frames') === 'deflate';
+      const deflate = url.searchParams.get('frames') === 'deflate';
       const who = identify?.(req) ?? null;
       this.wss.handleUpgrade(req, socket, head, (ws) => this.connect(ws, deflate, who));
     });
@@ -357,6 +372,8 @@ export class GameHost implements FrameSource {
     this.heartbeat = null;
     if (this.turnTimer) clearInterval(this.turnTimer);
     this.turnTimer = null;
+    if (this.statusTimer) clearTimeout(this.statusTimer);
+    this.statusTimer = null;
     for (const ws of this.clients.keys()) ws.close();
     this.wss.close();
   }
@@ -439,7 +456,14 @@ export class GameHost implements FrameSource {
       } catch {
         return;
       }
-      this.onMessage(ws, msg);
+      // Only an object with a type is a message ("null" or "[]" is not). An error here would be
+      // thrown outside any handler and stop the server, so none gets out.
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') return;
+      try {
+        this.onMessage(ws, msg);
+      } catch (err) {
+        console.error('Play message failed:', err);
+      }
     });
     ws.on('close', () => this.drop(ws));
     ws.on('error', () => this.drop(ws, true));
@@ -450,6 +474,7 @@ export class GameHost implements FrameSource {
     const client = this.clients.get(ws);
     if (!client) return;
     if (msg.type === 'leave') return this.drop(ws, false, true);
+    if (!MESSAGE_TYPES.has(msg.type)) return;
     const who = client.visitor;
     const line = this.line;
     const lined = line.settings.enabled;
@@ -460,20 +485,26 @@ export class GameHost implements FrameSource {
     // A new game (a game started, or a press that starts the next one) is a new run: the last
     // one's score can no longer be named.
     const before = this.game.status().phase;
-    const closed = msg.type === 'start' || msg.type === 'accept' ? this.closed() : null;
-    if (closed) return this.notice(ws, closed);
+    // Lights that are off wake for a game only (see closed): not for a message that asks for
+    // nothing, so a page cannot keep the yard on all night.
     if (msg.type === 'start') {
       const g = GAMES.find((x) => x.id === msg.game);
       if (!g) return;
       if (this.hidden.has(g.id) && !who.admin) return this.notice(ws, `${g.name} isn't on right now. Pick another game!`);
+      const closed = this.closed();
+      if (closed) return this.notice(ws, closed);
       const asked = line.ask(who, { kind: 'game', game: g.id }, g.name);
       if (asked.result === 'now') this.startGame(g.id, client.id);
       else if (asked.result === 'full') this.notice(ws, 'The line is full right now. Try again in a few minutes!');
     } else if (msg.type === 'accept') {
+      if (!line.offerFor(who.id)) return;
+      const closed = this.closed();
+      if (closed) return this.notice(ws, closed);
       const game = line.accept(who.id);
       if (game) this.startGame(game, client.id);
     } else if (msg.type === 'leaveLine') {
-      line.leave(who.id);
+      // What changed goes out with the line's own news (see Line.subscribe).
+      return line.leave(who.id);
     } else if (msg.type === 'stop') {
       if (!theirs) return;
       if (this.game.id !== 'idle') this.log('Game stopped');
@@ -482,8 +513,11 @@ export class GameHost implements FrameSource {
       if (lined) line.release(who.id, 'the player stopped');
     } else if (msg.type === 'input' && (msg.action === 'press' || msg.action === 'release')) {
       if (!mayInput) return;
-      this.lastInput = Date.now();
-      if (theirs) this.autoStartAt = null;
+      // Only the player's presses keep the turn going: someone watching a game with sides cannot.
+      if (theirs) {
+        this.lastInput = Date.now();
+        this.autoStartAt = null;
+      }
       // Someone is waiting and this game is over: the press ends the turn, not a new game.
       if (lined && theirs && msg.action === 'press' && this.overSince != null && line.waitingCount()) {
         line.release(who.id, 'the game ended');
@@ -498,7 +532,7 @@ export class GameHost implements FrameSource {
       if (result === 'ok') {
         this.freshScore = { id: msg.id, until: Date.now() + 60_000 };
         this.refused.delete(client.id);
-        this.log(`High score named: ${msg.initials.slice(0, 3).toUpperCase()}`);
+        this.log(`High score named: ${cleanInitials(msg.initials.slice(0, 8))}`);
       } else if (result === 'refused') this.refused.add(client.id);
     } else if (msg.type === 'paint') {
       // A finger moving over the picture of the yard (Light Painter): many a second, and each one
@@ -509,7 +543,7 @@ export class GameHost implements FrameSource {
       this.lastInput = Date.now();
       this.autoStartAt = null;
       this.game.paint({ ...stroke, playerId: client.id });
-      return this.sendStatus(false);
+      return this.sendStatus(false, true);
     } else if (msg.type === 'sound') {
       // What the phone's microphone hears (Sound Waves): many a second. Only the lights change;
       // the status goes out with the next frame.
@@ -527,7 +561,7 @@ export class GameHost implements FrameSource {
       this.game.setting?.(msg.id, msg.value);
     }
     if (msg.type === 'input' && showsBoard(before) && !showsBoard(this.game.status().phase)) endRun();
-    this.sendStatus(true);
+    this.sendStatus(true, this.player === client.id && this.plays(client));
   }
 
   /** Whether this page plays the game (the others watch). */
@@ -697,7 +731,35 @@ export class GameHost implements FrameSource {
    * Sends each browser its status: the game's, with that player's own side and button on top,
    * and their place in the line.
    */
-  private sendStatus(force: boolean) {
+  private statusTimer: NodeJS.Timeout | null = null;
+  private statusForce = false;
+  private statusAt = -Infinity;
+
+  /**
+   * Sends every page its status (`force`: even when it did not change), at most every
+   * STATUS_GAP_MS. `now`: at once, for what the player did (one page, held to its message limit).
+   */
+  private sendStatus(force: boolean, now = false) {
+    this.statusForce ||= force;
+    if (now) {
+      if (this.statusTimer) clearTimeout(this.statusTimer);
+      this.statusTimer = null;
+      return this.flushStatus();
+    }
+    if (this.statusTimer) return;
+    const wait = this.statusAt + STATUS_GAP_MS - Date.now();
+    if (wait <= 0) return this.flushStatus();
+    this.statusTimer = setTimeout(() => {
+      this.statusTimer = null;
+      this.flushStatus();
+    }, wait);
+  }
+
+  private flushStatus() {
+    const force = this.statusForce;
+    this.statusForce = false;
+    if (!this.clients.size) return;
+    this.statusAt = Date.now();
     const base = this.status();
     const lined = this.line.settings.enabled;
     const holder = this.line.holder();

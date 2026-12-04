@@ -33,6 +33,8 @@ const CURSOR_SECONDS = 0.35;
 /** The brush, as a share of the yard's size: no smaller and no larger. */
 const SMALLEST_BRUSH = 0.004;
 const LARGEST_BRUSH = 0.12;
+/** The most brush steps one paint message takes (a quick swipe across the yard takes far fewer). */
+const STEPS_PER_MESSAGE = 400;
 
 interface Snapshot {
   color: Uint8Array;
@@ -149,12 +151,18 @@ export function paintGame(stage: Stage): Game {
     // The LEDs under the stroke: along each piece of it, in steps of half the brush.
     const touched = new Map<number, { x: number; y: number }>();
     let prev = last.get(key) ?? null;
+    // A finger stays on the picture: a point far off it is brought to the edge of the lights, and
+    // one message takes at most STEPS_PER_MESSAGE steps, so no message costs more than a real one.
+    const onX = (v: number) => Math.min(maxX + r, Math.max(minX - r, v));
+    const onY = (v: number) => Math.min(maxY + r, Math.max(minY - r, v));
+    let budget = STEPS_PER_MESSAGE;
     for (let p = 0; p < e.points.length; p += 2) {
-      const x = e.points[p];
-      const y = e.points[p + 1];
+      const x = onX(e.points[p]);
+      const y = onY(e.points[p + 1]);
       const from = prev ?? { x, y };
       const d = Math.hypot(x - from.x, y - from.y);
-      const steps = Math.min(200, Math.ceil(d / (r * 0.5)));
+      const steps = Math.min(200, budget, Math.ceil(d / (r * 0.5)));
+      budget -= steps;
       for (let s = 0; s <= steps; s++) {
         const t = steps ? s / steps : 1;
         const qx = from.x + (x - from.x) * t;

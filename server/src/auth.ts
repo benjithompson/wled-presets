@@ -23,7 +23,13 @@ const DUMMY_HASH = '$2b$12$PPwLkc6WzLbB8yKeiGtye.NoZtGcEo660Wfr80lyy95Ub3DYEMxKG
 const EXAMPLE_PASSWORDS = new Set(['change-me-to-something-long', 'change-me', 'changeme', 'admin', 'password', 'wled', 'christmas']);
 export const isExamplePassword = (p: string) => EXAMPLE_PASSWORDS.has(p.trim().toLowerCase());
 
-export type SignIn = { ok: true; user: { id: string; username: string } } | { ok: false; retryIn?: number };
+export type SignIn = { ok: true; user: { id: string; username: string } } | { ok: false; retryIn?: number; busy?: boolean };
+
+/**
+ * Password checks from the sign-in page running at once, at most. Each takes a quarter of a second
+ * of the thread that also times the lights: many addresses signing in at once would stall them.
+ */
+const SIGN_INS_AT_ONCE = 2;
 
 export type AuthEnv = { Variables: { user: { id: string; username: string } } };
 
@@ -70,6 +76,8 @@ export function createAuth(db: Db, opts: { secureCookie: boolean }) {
     return s && s.expiresAt >= Date.now() ? db.getUserById(s.userId) : null;
   }
 
+  let signingIn = 0;
+
   return {
     currentUser,
     userForToken,
@@ -87,7 +95,14 @@ export function createAuth(db: Db, opts: { secureCookie: boolean }) {
     async login(c: Context, username: string, password: string, from: SignInFrom = { ip: 'unknown' }): Promise<SignIn> {
       const wait = guard.wait(username, from);
       if (wait > 0) return { ok: false, retryIn: wait };
-      let user = await this.verify(username, password);
+      if (signingIn >= SIGN_INS_AT_ONCE) return { ok: false, busy: true };
+      signingIn++;
+      let user;
+      try {
+        user = await this.verify(username, password);
+      } finally {
+        signingIn--;
+      }
       // An example password is known to everyone: it only works from the home network.
       if (user && isExamplePassword(password) && !from.lan) user = null;
       if (!user) {
