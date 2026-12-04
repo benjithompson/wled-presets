@@ -2,10 +2,11 @@
 // SoundSample, see shared/sound.ts). Each part of the sound is read against what was heard
 // lately, so the music's rises and falls fill the scale whatever the phone's microphone, and then
 // scaled by how loud the sound really is: soft music or talking moves the lights a little, music
-// played loud moves them fully, and the hum of a quiet room stays dark.
+// played loud moves them fully, and the hum of a quiet room stays dark. The admin sets how loud
+// counts as loud, or that the volume does not count (auto; see SoundTuning).
 
 import { clamp01, smooth } from '../../../shared/color.ts';
-import { SOUND_BANDS, type SoundSample } from '../../../shared/sound.ts';
+import { DEFAULT_SOUND_TUNING, SOUND_BANDS, type SoundSample, type SoundTuning } from '../../../shared/sound.ts';
 
 /** The scale's span: a sound this many dB under the loudest heard lately reads 0. */
 const SPAN_DB = 18;
@@ -16,13 +17,21 @@ const FLOOR_RISE = 0.8;
 /** …and the scale's top stays at least this far over it, so the hum alone lights little. */
 const ABOVE_FLOOR = 12;
 /**
- * How loud the sound really is (dBFS, the microphone's own level): under the first (a quiet
- * room), nothing reads at all, so a phone lying in a silent room leaves the lights dark however
- * small the hum; the scale opens gradually with the volume, and fully by the second (music played
- * loud). So the scale never stretches soft sound to fill it.
+ * How loud the sound really is (dBFS, the microphone's own level): under this (a quiet room),
+ * nothing reads at all, so a phone lying in a silent room leaves the lights dark however small
+ * the hum. Over it the scale opens gradually with the volume, fully by loudDb.
  */
 const QUIET_DB = -66;
-const LOUD_DB = -32;
+/** Auto: the scale opens fully this little over a quiet room, so any sound fills it. */
+const AUTO_OPEN_DB = 12;
+
+/**
+ * The volume (dBFS) that moves the lights fully. Sensitivity 0: only music played very loud
+ * (-14 dBFS); 40 (the default): -32; 100: soft music (-59).
+ */
+export function loudDb(t: SoundTuning): number {
+  return t.auto ? QUIET_DB + AUTO_OPEN_DB : -14 - 0.45 * Math.min(100, Math.max(0, t.sensitivity));
+}
 
 /** One part of the sound (loudness, bass or treble) on a 0..1 scale against what it heard lately. */
 export class Gauge {
@@ -53,12 +62,14 @@ export class SoundMeter {
   private lastBass = -160;
   private lastBeat = -Infinity;
   private last: number | null = null;
+  /** How the volume counts: it can change while listening. */
+  tuning: SoundTuning = DEFAULT_SOUND_TUNING;
 
   /** The loudness, the bass, the treble and the spectrum's bands now, in dB, at `t` seconds. */
   step(levelDb: number, bassDb: number, trebleDb: number, bandDbs: ArrayLike<number>, t: number): SoundSample {
     const dt = this.last == null ? 1 / 30 : Math.min(0.5, Math.max(0.001, t - this.last));
     this.last = t;
-    const heard = smooth(QUIET_DB, LOUD_DB, levelDb);
+    const heard = smooth(QUIET_DB, loudDb(this.tuning), levelDb);
     const level = this.level.read(levelDb, dt) * heard;
     const bass = this.bass.read(bassDb, dt) * heard;
     const treble = this.treble.read(trebleDb, dt) * heard;

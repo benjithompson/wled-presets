@@ -2,6 +2,7 @@ import type { PreviewRequest, SequencePreviewRequest } from '../../../shared/edi
 import type { GameArea, Layout, OutputInfo } from '../../../shared/layout.ts';
 import type { Sequence, SequenceSummary } from '../../../shared/sequence.ts';
 import type { LineAdmin, LineSettings } from '../../../shared/line.ts';
+import type { SoundTuning } from '../../../shared/sound.ts';
 import type { LightSchedule } from '../../../shared/schedule.ts';
 import type { HaCommandStats, HaSettings, HaSpeedResult, HaView } from '../../../shared/homeAssistant.ts';
 import type { WledConfig, WledSettings } from '../../../shared/wledConfig.ts';
@@ -108,6 +109,8 @@ export const api = {
   saveGameArea: (area: GameArea) => request<{ area: GameArea | null }>('/api/admin/games/area', { method: 'PUT', body: area }),
   hiddenGames: () => request<{ hidden: string[] }>('/api/admin/games/hidden'),
   saveHiddenGames: (hidden: string[]) => request<{ hidden: string[] }>('/api/admin/games/hidden', { method: 'PUT', body: { hidden } }),
+  soundTuning: () => request<SoundTuning>('/api/admin/games/sound'),
+  saveSoundTuning: (t: SoundTuning) => request<SoundTuning>('/api/admin/games/sound', { method: 'PUT', body: t }),
   playOutput: () => request<OutputInfo | null>('/api/admin/play/output'),
   removeScore: (id: number) => request<{ ok: true }>(`/api/admin/play/scores/${id}`, { method: 'DELETE' }),
   setPlayOutput: (body: { enabled?: boolean; brightness?: number }) => request<OutputInfo>('/api/admin/play/output', { method: 'PUT', body }),

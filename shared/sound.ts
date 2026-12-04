@@ -20,7 +20,7 @@ export function bandEdges(k: number): [number, number] {
 
 /**
  * What the phone heard just now, each 0..1: against what it has heard lately, and scaled by how
- * loud it really is (soft sound stays low, loud music fills the scale): how loud, the bass and
+ * loud it really is (soft sound stays low, loud music fills the scale; see SoundTuning): how loud, the bass and
  * the treble, the spectrum (SOUND_BANDS bands, low to high), and whether a beat (a kick in the
  * bass) just landed.
  */
@@ -47,6 +47,29 @@ export function cleanSound(m: unknown): SoundSample | null {
   return { level, bass, treble, bands: bands as number[], beat: s.beat === true };
 }
 
+/**
+ * How the phone reads the volume (Admin → Games → Sound Waves). The phone's meter follows the
+ * music's rises and falls either way; this says how much the volume itself counts.
+ */
+export interface SoundTuning {
+  /** On: soft sound and loud music both fill the scale (the volume does not count). */
+  auto: boolean;
+  /**
+   * Off auto: how loud the sound must be to move the lights fully, 0..100. Low: only music
+   * played loud does; high: soft music does too.
+   */
+  sensitivity: number;
+}
+
+export const DEFAULT_SOUND_TUNING: SoundTuning = { auto: false, sensitivity: 40 };
+
+/** Sound tuning from storage or a request: whatever is missing or wrong is the default. */
+export function cleanSoundTuning(v: unknown): SoundTuning {
+  const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  const s = typeof o.sensitivity === 'number' && Number.isFinite(o.sensitivity) ? Math.round(Math.min(100, Math.max(0, o.sensitivity))) : DEFAULT_SOUND_TUNING.sensitivity;
+  return { auto: typeof o.auto === 'boolean' ? o.auto : DEFAULT_SOUND_TUNING.auto, sensitivity: s };
+}
+
 /** What the phone needs to know about the visualizer (GameStatus.sound): it shows the microphone. */
 export interface SoundPad {
   /** The look picked (see SOUND_VISUALS), and the one that plays now (not Mix). */
@@ -54,6 +77,8 @@ export interface SoundPad {
   playing: Exclude<SoundVisual, 'mix'>;
   /** Sound came in from this game's phone in the last moment. */
   hearing: boolean;
+  /** How the phone reads the volume (set by the admin; the host adds it). */
+  tuning?: SoundTuning;
 }
 
 /**

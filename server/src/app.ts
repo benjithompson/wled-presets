@@ -18,7 +18,8 @@ import { isValidCidr } from './net.ts';
 import { createPasskeys, PasskeyError, siteOf } from './passkeys.ts';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { ConnectionLimit, limitBody, rateLimit } from './rateLimit.ts';
-import { cleanGameArea, readGameArea, readHiddenGames, readSettings, writeGameArea, writeHiddenGames, writeLineSettings, writeSettings } from './settings.ts';
+import { cleanSoundTuning } from '../../shared/sound.ts';
+import { cleanGameArea, readGameArea, readHiddenGames, readSettings, readSoundTuning, writeGameArea, writeHiddenGames, writeLineSettings, writeSettings, writeSoundTuning } from './settings.ts';
 import { GAME_CATALOG } from '../../shared/games.ts';
 import { visitorCookie, visitorId, visitorTag } from './visitor.ts';
 import type { Visitor } from './line.ts';
@@ -1254,6 +1255,17 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     const names = GAME_CATALOG.filter((g) => hidden.includes(g.id)).map((g) => g.name);
     lights.log('info', 'config', names.length ? `Games hidden from visitors: ${names.join(', ')}` : 'Every game shows on the play page', null, actor(c));
     return c.json({ hidden });
+  });
+
+  // How Sound Waves reads the volume (Games page): the phone that listens gets it at once.
+  admin.get('/games/sound', (c) => c.json(readSoundTuning(db)));
+  admin.put('/games/sound', async (c) => {
+    const input = await body(c, z.object({ auto: z.boolean(), sensitivity: z.number().int().min(0).max(100) }));
+    const tuning = cleanSoundTuning(input);
+    writeSoundTuning(db, tuning);
+    host?.setSoundTuning(tuning);
+    lights.log('info', 'config', tuning.auto ? 'Sound Waves: auto-adjusts to any volume' : `Sound Waves: sensitivity ${tuning.sensitivity}`, null, actor(c));
+    return c.json(tuning);
   });
 
   // Debug mode: send the games to the real lights too.

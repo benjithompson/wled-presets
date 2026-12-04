@@ -2,6 +2,7 @@ import type { GameArea } from '../../shared/layout.ts';
 import { FRAME_RATE, type LightControls, type Settings } from '../../shared/types.ts';
 import type { Db } from './db.ts';
 import { DEFAULT_LINE, type LineSettings } from '../../shared/line.ts';
+import { cleanSoundTuning, type SoundTuning } from '../../shared/sound.ts';
 import { cleanSchedule, type LightSchedule } from '../../shared/schedule.ts';
 import { SCENE_TRANSITION_SECONDS, TRANSITION_CHOICES, type SceneTransition, type SceneTransitionChoice } from '../../shared/transitions.ts';
 
@@ -18,6 +19,7 @@ export const KEY = {
   revertAt: 'revertAt',
   gameArea: 'gameArea',
   hiddenGames: 'hiddenGames',
+  soundTuning: 'soundTuning',
   line: 'lineSettings',
   lightsOff: 'lightsOff',
   brightness: 'lightsBrightness',
@@ -154,6 +156,19 @@ export function readHiddenGames(db: Db): string[] {
 
 export function writeHiddenGames(db: Db, ids: string[]) {
   db.setSetting(KEY.hiddenGames, JSON.stringify(ids));
+}
+
+/** How Sound Waves reads the volume (see SoundTuning). */
+export function readSoundTuning(db: Db): SoundTuning {
+  try {
+    return cleanSoundTuning(JSON.parse(db.getSetting(KEY.soundTuning) || '{}'));
+  } catch {
+    return cleanSoundTuning(null);
+  }
+}
+
+export function writeSoundTuning(db: Db, t: SoundTuning) {
+  db.setSetting(KEY.soundTuning, JSON.stringify(t));
 }
 
 /** The line for the lights (see shared/line.ts). On by default: the site may be open to anyone. */

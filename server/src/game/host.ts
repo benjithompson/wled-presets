@@ -28,7 +28,7 @@ import { paintGame } from './paint.ts';
 import { whackGame } from './whack.ts';
 import { soundGame } from './sound.ts';
 import { cleanStroke } from '../../../shared/paint.ts';
-import { cleanSound } from '../../../shared/sound.ts';
+import { cleanSound, DEFAULT_SOUND_TUNING, type SoundTuning } from '../../../shared/sound.ts';
 import { hasEnded, showsBoard } from './round.ts';
 import type { Game, GameFactory } from './types.ts';
 
@@ -113,6 +113,8 @@ export class GameHost implements FrameSource {
   private stages = new Map<string, { stage: Stage; outside: Int32Array }>();
   /** Games hidden from visitors: only admins see them and can start them. */
   private hidden = new Set<string>();
+  /** How Sound Waves reads the volume: the player's phone gets it in the status. */
+  private soundTuning: SoundTuning = DEFAULT_SOUND_TUNING;
   private layout: Layout;
   private frame: Frame;
   private bytes: Uint8Array<ArrayBuffer>;
@@ -571,6 +573,12 @@ export class GameHost implements FrameSource {
     for (const [ws, c] of this.clients) this.sendGames(ws, c.visitor);
   }
 
+  /** How Sound Waves reads the volume. A phone that listens now gets it at once. */
+  setSoundTuning(t: SoundTuning) {
+    this.soundTuning = t;
+    if (this.game.id === 'sound') this.sendStatus(true);
+  }
+
   /** The games a browser may pick: visitors get the ones not hidden; admins all, the hidden ones marked. */
   private sendGames(ws: WebSocket, who: Visitor) {
     if (ws.readyState !== ws.OPEN) return;
@@ -648,6 +656,7 @@ export class GameHost implements FrameSource {
 
   private status(): GameStatus {
     const s: GameStatus = { ...this.game.status(), game: this.game.id === 'idle' ? null : this.game.id, players: this.clients.size, realLights: this.output.targets() };
+    if (s.sound) s.sound = { ...s.sound, tuning: this.soundTuning };
     // The high scores, on the start and game-over screens.
     const board = showsBoard(s.phase) ? this.game.scoreBoard?.() : null;
     if (board) {

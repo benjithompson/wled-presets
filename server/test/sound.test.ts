@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import { WebSocket } from 'ws';
 import { buildStage, sampleLayout, type Layout } from '../../shared/layout.ts';
-import { cleanSound, SOUND_BANDS, volumeColor, type SoundSample } from '../../shared/sound.ts';
+import { cleanSound, cleanSoundTuning, DEFAULT_SOUND_TUNING, SOUND_BANDS, volumeColor, type SoundSample, type SoundTuning } from '../../shared/sound.ts';
 import { GameHost } from '../src/game/host.ts';
 import { soundGame } from '../src/game/sound.ts';
 import { Yard } from '../src/game/kit.ts';
@@ -148,7 +148,11 @@ describe('Sound Waves', () => {
     await new Promise((r) => ws.on('open', r));
     ws.send(JSON.stringify({ type: 'start', game: 'sound' }));
     await new Promise((r) => setTimeout(r, 80));
-    expect(status).toMatchObject({ game: 'sound', sound: { visual: 'ripple', hearing: false } });
+    expect(status).toMatchObject({ game: 'sound', sound: { visual: 'ripple', hearing: false, tuning: DEFAULT_SOUND_TUNING } });
+    // The admin changes how the volume counts: the phone hears of it at once.
+    host.setSoundTuning({ auto: true, sensitivity: 40 });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(status).toMatchObject({ sound: { tuning: { auto: true } } });
     const bands = Array(SOUND_BANDS).fill(0.5);
     ws.send(JSON.stringify({ type: 'sound', level: 'loud', bass: 0, treble: 0, bands, beat: false }));
     await new Promise((r) => setTimeout(r, 80));
@@ -400,8 +404,9 @@ describe('The phone’s sound meter', () => {
 
   it('moves the lights less when the sound is soft', () => {
     const kick = (t: number) => (t % 0.5 < 0.1 ? 10 : 0);
-    const kicks = (base: number) => {
+    const kicks = (base: number, tuning: SoundTuning = DEFAULT_SOUND_TUNING) => {
       const meter = new SoundMeter();
+      meter.tuning = tuning;
       const heard = listen(meter, 10, (t) => base + kick(t)).slice(30 * 4);
       return Math.max(...heard.filter((s) => s.t % 0.5 < 0.1).map((s) => s.level));
     };
@@ -416,6 +421,18 @@ describe('The phone’s sound meter', () => {
     const talk = listen(meter, 10, (t) => -62 + 8 * Math.max(0, Math.sin(t * 9) * Math.sin(t * 1.3)));
     expect(Math.max(...talk.slice(30).map((s) => s.level))).toBeLessThan(0.2);
     expect(talk.some((s) => s.beat)).toBe(false);
+    // More sensitive: the soft song moves the lights more, and fully at the top.
+    expect(kicks(-58, { auto: false, sensitivity: 70 })).toBeGreaterThan(kicks(-58) + 0.15);
+    expect(kicks(-58, { auto: false, sensitivity: 100 })).toBeGreaterThan(0.8);
+    expect(kicks(-45, { auto: false, sensitivity: 0 })).toBeLessThan(kicks(-45));
+    // Auto-adjust: the volume does not count, so the soft song fills the scale too.
+    expect(kicks(-58, { auto: true, sensitivity: 0 })).toBeGreaterThan(0.8);
+  });
+
+  it('keeps tuning in range', () => {
+    expect(cleanSoundTuning(null)).toEqual(DEFAULT_SOUND_TUNING);
+    expect(cleanSoundTuning({ auto: true, sensitivity: 250 })).toEqual({ auto: true, sensitivity: 100 });
+    expect(cleanSoundTuning({ auto: 'yes', sensitivity: 12.6 })).toEqual({ auto: false, sensitivity: 13 });
   });
 
   it('follows a song that gets softer', () => {
