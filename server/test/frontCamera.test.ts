@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cameraOf, legacyCamera, plainCamera, switchProjection, tidyCamera, type YardCamera } from '../../shared/camera.ts';
 import { sampleLayout, type FrontView, type Layout } from '../../shared/layout.ts';
-import { frontCamera, project, unproject } from '../../web/src/yard/frontCamera.ts';
+import { frontCamera, isometricLayout, project, unproject } from '../../web/src/yard/frontCamera.ts';
 import { fromView, LayoutInView, toView, viewPositions } from '../../web/src/yard/views.ts';
 import { layoutSchema } from '../src/layoutStore.ts';
 
@@ -154,5 +154,29 @@ describe('saving the camera', () => {
     if (!old.success) return;
     expect(old.data.frontView).toBeUndefined();
     expect(old.data.camera).toMatchObject({ yaw: -30, projection: 'perspective', shiftX: -240 / W });
+  });
+});
+
+describe("a game's screen", () => {
+  it('sees the yard isometric, aimed as the camera is, without the picture of the house', () => {
+    const cam = street({ projection: 'perspective', fov: 60, yaw: 20, pitch: 10 });
+    const l = isometricLayout({ ...withCam(cam), background: 'data:image/png;base64,AAAA' });
+    expect(l.camera).toMatchObject({ projection: 'orthographic', yaw: 20, pitch: 10, x: cam.x, y: cam.y, z: cam.z });
+    expect(l.background).toBeNull();
+    // No perspective: a point keeps its place across the picture however far back it is.
+    const v = frontCamera(l)!;
+    const near = project(v, 560, 470, 0);
+    const far = project(v, 560, 470, -800);
+    const along = project(v, 560, 470, -400);
+    expect(along.u).toBeCloseTo((near.u + far.u) / 2, 6);
+  });
+
+  it('reads an old front view angle as a camera, and leaves a layout already isometric or without one as it is', () => {
+    const old = isometricLayout({ ...base, frontView: { yaw: 15, pitch: 5, distance: 1500 } });
+    expect(old.camera?.projection).toBe('orthographic');
+    expect(old.frontView).toBeUndefined();
+    const iso = withCam(street());
+    expect(isometricLayout(iso)).toBe(iso);
+    expect(isometricLayout(base)).toBe(base);
   });
 });

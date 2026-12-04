@@ -1,7 +1,7 @@
 // The front view through the yard's camera (Layout.camera, see shared/camera.ts): the yard as the
 // camera sees it, under the picture of the house, which stays as it is. Without a camera it is
 // the plain front view: x across, y down.
-import { cameraView, viewPoint, viewRay, type CameraView } from '../../../shared/camera.ts';
+import { cameraOf, cameraView, switchProjection, viewPoint, viewRay, type CameraView } from '../../../shared/camera.ts';
 import type { Layout, Point3 } from '../../../shared/layout.ts';
 
 /** The front view's camera, worked out (see CameraView). */
@@ -42,3 +42,15 @@ export function unproject(cam: FrontCam, u: number, v: number, z: number): Point
 
 /** The direction across the screen, in the ground plane (x, z): to draw a tree's outline as seen from the camera. */
 export const acrossOf = (cam: FrontCam) => ({ x: cam.right[0], z: cam.right[2] });
+
+/**
+ * The layout as a game's screen shows it: through the same camera, aimed the same way, but
+ * isometric (no perspective), so the roof shows at its real size, straight on, however far up
+ * and back it is. The picture of the house, taken in perspective, would no longer line up with
+ * the lights, so it is left out. Without a camera, or with an isometric one, it is the layout as it is.
+ */
+export function isometricLayout(layout: Layout): Layout {
+  const cam = cameraOf(layout);
+  if (!cam || cam.projection === 'orthographic') return layout;
+  return { ...layout, camera: switchProjection(cam, 'orthographic', layout), frontView: undefined, background: null };
+}
