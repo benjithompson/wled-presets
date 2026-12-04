@@ -1,7 +1,7 @@
 // Sound Waves: the lights as a music visualizer. The phone listens through its microphone and
 // sends what it hears, many times a second (a SoundSample); the server draws it on the yard.
 
-import { clamp01, hsv, mix, type Rgb } from './color.ts';
+import { clamp01, hsv, type Rgb } from './color.ts';
 
 /** How often the phone sends what it hears. */
 export const SOUND_HZ = 30;
@@ -86,7 +86,7 @@ export interface SoundPad {
  * half a minute or so.
  */
 export const SOUND_VISUALS = [
-  { id: 'ripple', name: 'Ripple', about: 'Waves roll out from the middle and turn to glitter' },
+  { id: 'ripple', name: 'Ripple', about: 'Waves in the colors of the music roll out from the middle, white when loud' },
   { id: 'spectrum', name: 'Spectrum', about: 'Every object is a bar of the equalizer' },
   { id: 'fountains', name: 'Fountains', about: 'Light leaps from every object to the beat' },
   { id: 'lasers', name: 'Lasers', about: 'A laser show that changes on every beat' },
@@ -111,13 +111,6 @@ export const VOLUME_STOPS: Rgb[] = [
   [1, 0.3, 0.02],
   [1, 0.78, 0.4]
 ];
-
-/** The volume's color at 0..1 (see VOLUME_STOPS). */
-export function volumeColor(v: number): Rgb {
-  const t = clamp01(v) * (VOLUME_STOPS.length - 1);
-  const k = Math.min(VOLUME_STOPS.length - 2, Math.floor(t));
-  return mix(VOLUME_STOPS[k], VOLUME_STOPS[k + 1], t - k);
-}
 
 /** A band's color: the bass red, through orange, yellow and green, to the treble's blue. */
 export const bandColor = (k: number): Rgb => hsv((0.98 + (k / Math.max(1, SOUND_BANDS - 1)) * 0.7) % 1);

@@ -1,12 +1,13 @@
 import type { Stage } from '../../../shared/layout.ts';
 import { clamp01, hsv, mix, seededRandom, smooth, WHITE, type Rgb } from '../../../shared/color.ts';
 import { Noise } from '../../../shared/effects.ts';
-import { bandColor, SOUND_BANDS, volumeColor } from '../../../shared/sound.ts';
+import { bandColor, SOUND_BANDS } from '../../../shared/sound.ts';
 import type { Part, Yard } from './kit.ts';
 
 // The looks of Sound Waves (see sound.ts): each one turns what the phone hears (the Ear) into
 // light on the yard, every frame. They are as unlike each other as can be:
-//   Ripple     the sound rolls out from the middle as a wave and breaks into glitter at the edges.
+//   Ripple     the sound rolls out from the middle as a wave and breaks into glitter at the edges:
+//              its color the pitch, its brightness the volume, white when it is loud.
 //   Spectrum   an equalizer: every object is a bar of its own band, and the roof a mirrored
 //              analyzer with the bass in the middle.
 //   Fountains  every object is a fountain: light leaps up out of it to the music, and on each
@@ -79,17 +80,36 @@ export function room(stage: Stage, yard: Yard): Room {
 }
 
 const SHADES = 64;
-const SHADE: Rgb[] = Array.from({ length: SHADES + 1 }, (_, k) => volumeColor(k / SHADES));
-/** The volume's color (see volumeColor), from a table. */
-const shade = (v: number) => SHADE[Math.round(clamp01(v) * SHADES)];
 
 // ---------- Ripple ----------
 
+/** Ripple's colors by pitch, 0 (the bass) to 1 (the treble): the bands' colors, fully saturated, red through blue. */
+const PITCH: Rgb[] = Array.from({ length: SHADES + 1 }, (_, k) => hsv((0.98 + (k / SHADES) * 0.7) % 1));
+const pitchColor = (p: number) => PITCH[Math.round(clamp01(p) * SHADES)];
+
+/** Where the sound is in the spectrum now, 0 (all bass) to 1 (all treble); `last` when there is none. */
+function pitchOf(bands: Float32Array, last: number): number {
+  let sum = 0;
+  let at = 0;
+  for (let k = 0; k < bands.length; k++) {
+    // Squared: the loudest bands count most, so the color moves with the music.
+    const w = bands[k] * bands[k];
+    sum += w;
+    at += w * k;
+  }
+  return sum > 0.01 ? at / sum / Math.max(1, bands.length - 1) : last;
+}
+
+/** Ripple: up to this level the color is fully saturated; from there to the top it runs to white. */
+const WHITE_FROM = 0.78;
+
 /**
  * The sound pours out of the middle of the yard as a wave that rolls outward, so every LED shows
- * what was heard a moment ago, longer ago the farther out it is. Its color is the volume, its
- * brightness the swell, and each beat sends a white-edged shockwave after it. On its way out
- * the wave spends itself: past the middle it thins and breaks up into glitter.
+ * what was heard a moment ago, longer ago the farther out it is. Its color is the pitch (where
+ * the sound is in the spectrum: red for the bass through to blue for the treble), its brightness
+ * the volume: music at a normal volume is in full color, and the loudest moments, near clipping,
+ * run to white. Each beat sends a white-edged shockwave after it. On its way out the wave spends
+ * itself: past the middle it thins and breaks up into glitter.
  */
 export function ripple(r: Room): Look {
   const pos = r.stage.positions;
@@ -114,18 +134,26 @@ export function ripple(r: Room): Look {
   });
   for (let k = 0; k < away.length; k++) away[k] = (away[k] - near) / Math.max(1e-6, far - near);
 
-  // The wave's memory, newest at `head`: the level (its color), the swell (its brightness) and
-  // the beats' shockwaves, as they left the middle.
+  // The wave's memory, newest at `head`: the pitch (its color), the level (its brightness, and
+  // white when loud) and the beats' shockwaves, as they left the middle.
   const size = Math.ceil(TRAVEL / STEP) + 4;
-  const colorAt = new Float32Array(size);
-  const swellAt = new Float32Array(size);
+  const pitchAt = new Float32Array(size);
+  const levelAt = new Float32Array(size);
   const kickAt = new Float32Array(size);
   let head = 0;
   let due = 0;
-  // Glitter, per LED: how bright its spark is now, the volume it carries and how white it is.
+  /** The pitch, followed over a moment so the color glides instead of flickering. */
+  let pitch = 0.3;
+  // Glitter, per LED: how bright its spark is now, the pitch and level it carries and how white it is.
   const spark = new Float32Array(lit.length);
-  const sparkColor = new Float32Array(lit.length);
+  const sparkPitch = new Float32Array(lit.length);
+  const sparkLevel = new Float32Array(lit.length);
   const sparkWhite = new Float32Array(lit.length);
+
+  /** The wave's color at a pitch and level: full color, running to white near the top. */
+  const colorOf = (p: number, v: number) => mix(pitchColor(p), WHITE, 0.9 * smooth(WHITE_FROM, 1, v));
+  /** Its brightness: up with the volume, with a push when a hit stands out of the music around it. */
+  const brightOf = (v: number, average: number) => Math.min(1.25, 0.12 + 0.85 * v + 0.9 * Math.max(0, v - average));
 
   /** The memory `delay` seconds back, between samples. */
   function back(a: Float32Array, delay: number) {
@@ -139,10 +167,11 @@ export function ripple(r: Room): Look {
 
   return {
     draw(dt, ear, put) {
+      pitch += (pitchOf(ear.bands, pitch) - pitch) * (1 - Math.exp(-dt / 0.08));
       for (due += dt; due >= STEP; due -= STEP) {
         head = (head + 1) % size;
-        colorAt[head] = ear.level;
-        swellAt[head] = Math.min(1.2, 0.55 * ear.level + 1.5 * Math.max(0, ear.level - ear.average));
+        pitchAt[head] = pitch;
+        levelAt[head] = ear.level;
         kickAt[head] = ear.kick;
       }
       const sparkKeep = Math.exp(-dt * SPARK_FADE);
@@ -151,28 +180,30 @@ export function ripple(r: Room): Look {
         const i = lit[k];
         const u = away[k];
         const delay = u * TRAVEL;
-        const v = back(colorAt, delay);
-        const s = back(swellAt, delay);
+        const p = back(pitchAt, delay);
+        const v = back(levelAt, delay);
+        const s = brightOf(v, ear.average);
         const hit = back(kickAt, delay);
         // The wave is whole in the middle and thins on its way out, where glitter takes over.
         const whole = 1 - smooth(0.22, 0.82, u);
         const spent = 1 - 0.4 * u;
-        const c = shade(v);
+        const c = colorOf(p, v);
         put(i, c, s * whole * spent);
         if (hit > 0.02) put(i, mix(c, WHITE, 0.55), hit * 0.85 * whole * spent);
         // Glitter: new sparks where the wave passes, the more the stronger it is there.
-        const rate = (s * 0.9 + hit * 2.4) * smooth(0.12, 0.6, u) * (1 - 0.3 * u) * sparkle * SPARK_RATE;
+        const rate = (s * 0.45 + hit * 2.4) * smooth(0.12, 0.6, u) * (1 - 0.3 * u) * sparkle * SPARK_RATE;
         if (Math.random() < rate * dt) {
           const b = 0.6 + 0.4 * Math.random();
           if (b > spark[k]) {
             spark[k] = b;
-            sparkColor[k] = v;
-            sparkWhite[k] = 0.2 + 0.5 * Math.random() + 0.3 * hit;
+            sparkPitch[k] = p;
+            sparkLevel[k] = v;
+            sparkWhite[k] = 0.15 + 0.35 * Math.random() + 0.3 * hit;
           }
         }
         if (spark[k] > 0.01) {
           // Squared: a quick bright flash with a short tail, a glint rather than a glow.
-          put(i, mix(shade(sparkColor[k]), WHITE, Math.min(0.85, sparkWhite[k])), spark[k] * spark[k] * 1.1);
+          put(i, mix(colorOf(sparkPitch[k], sparkLevel[k]), WHITE, Math.min(0.85, sparkWhite[k])), spark[k] * spark[k] * 1.1);
           spark[k] *= sparkKeep;
         } else spark[k] = 0;
       }

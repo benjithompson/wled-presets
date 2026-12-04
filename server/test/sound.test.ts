@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import { WebSocket } from 'ws';
 import { buildStage, sampleLayout, type Layout } from '../../shared/layout.ts';
-import { cleanSound, cleanSoundTuning, DEFAULT_SOUND_TUNING, SOUND_BANDS, volumeColor, type SoundSample, type SoundTuning } from '../../shared/sound.ts';
+import { cleanSound, cleanSoundTuning, DEFAULT_SOUND_TUNING, SOUND_BANDS, type SoundSample, type SoundTuning } from '../../shared/sound.ts';
 import { GameHost } from '../src/game/host.ts';
 import { soundGame } from '../src/game/sound.ts';
 import { Yard } from '../src/game/kit.ts';
@@ -87,20 +87,28 @@ describe('Sound Waves', () => {
     expect(before.filter((i) => after.has(i)).length).toBeLessThan(before.length);
   });
 
-  it('colors the wave by the volume: blue when quiet, warm when loud', () => {
+  it('colors the wave by the pitch and brightens it with the volume, to white when loud', () => {
     seedRandom(3);
-    const quiet = visualizer();
-    hear(quiet, { level: 0.3 }, 1.5);
-    const loud = visualizer();
-    hear(loud, { level: 1 }, 1.5);
-    const tint = (v: ReturnType<typeof visualizer>) => {
-      const [r, , b] = [0, 1, 2].map((c) => v.middle.reduce((s, i) => s + v.frame.data[i * 3 + c], 0));
-      return r / b;
+    const low = [1, 0.9, 0.4, 0.1, 0, 0, 0, 0];
+    const high = [...low].reverse();
+    const play = (level: number, bands: number[]) => {
+      const v = visualizer();
+      hear(v, { level, bands }, 1.5);
+      const [r, g, b] = [0, 1, 2].map((c) => v.middle.reduce((s, i) => s + v.frame.data[i * 3 + c], 0) / v.middle.length);
+      return { r, g, b, sum: r + g + b, white: Math.min(r, g, b) / Math.max(r, g, b) };
     };
-    expect(tint(quiet)).toBeLessThan(0.5);
-    expect(tint(loud)).toBeGreaterThan(1.5);
-    expect(volumeColor(0)[2]).toBeGreaterThan(volumeColor(0)[0]);
-    expect(volumeColor(1)[0]).toBeGreaterThan(volumeColor(1)[2]);
+    // The bass is red, the treble blue.
+    const bass = play(0.6, low);
+    const treble = play(0.6, high);
+    expect(bass.r).toBeGreaterThan(bass.b * 3);
+    expect(treble.b).toBeGreaterThan(treble.r * 3);
+    // At a normal volume the colors are full; louder is brighter, and near clipping runs to white.
+    const soft = play(0.3, low);
+    const loud = play(1, low);
+    expect(bass.white).toBeLessThan(0.2);
+    expect(bass.sum).toBeGreaterThan(soft.sum * 1.4);
+    expect(loud.sum).toBeGreaterThan(bass.sum);
+    expect(loud.white).toBeGreaterThan(0.6);
   });
 
   it('never leaves the yard dark, and ripples on its own until it hears something', () => {
