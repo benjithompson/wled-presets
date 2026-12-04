@@ -48,6 +48,7 @@ import {
   Trash2,
   TreePine,
   Undo2,
+  Video,
   X
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -106,9 +107,6 @@ import {
   type DeviceRun,
   type Fixture,
   type FixtureKind,
-  type FrontView,
-  MAX_PITCH,
-  MAX_YAW,
   type Layout,
   type MatchProbe,
   type Point,
@@ -147,6 +145,7 @@ import { YardView } from '../../yard/YardView.tsx';
 import { fromView, LayoutInView, toView, viewPositions, type PointRef, type ViewSide } from '../../yard/views.ts';
 import { ellipsePolygon, pickAt, type Picked, type PickShape } from '../../yard/pick.ts';
 import { acrossOf, frontCamera } from '../../yard/frontCamera.ts';
+import { CAMERA_LIMITS, plainCamera, switchProjection, tidyCamera, type CameraProjection, type YardCamera } from '../../../../shared/camera.ts';
 import { bulbFrom, draftOutline, draftSize, shapeFrom, type ShapeDraft } from './newShapes.ts';
 import { useHomeAssistant } from './HomeAssistantCard.tsx';
 import { entityOf, haId, isHaId } from '../../../../shared/homeAssistant.ts';
@@ -199,6 +198,8 @@ type Drag =
   /** A press on a locked object: it stays put; moving the pointer says why. */
   | { kind: 'locked'; id: string; from: UV; warned: boolean }
   | { kind: 'ground' }
+  /** The camera in the top or side view: moved by its body, aimed by its knob. */
+  | { kind: 'camera'; side: ViewSide; part: 'move' | 'aim'; from: UV; original: YardCamera }
   | ({ kind: 'newShape' } & ShapeDraft)
   | { kind: 'pan'; side: ViewSide; x: number; y: number; cam: Cam };
 type ViewName = ViewSide | '3d';
@@ -2159,6 +2160,22 @@ export function LayoutPage() {
       update(drag.id, { height: Math.max(20, Math.round(toView(f.points[0], side, zMin, frontCam).v - p.v)) });
     } else if (drag.kind === 'ground') {
       updateLayout({ groundY: Math.max(0, Math.min(layout.height, p.v)) });
+    } else if (drag.kind === 'camera') {
+      const c = drag.original;
+      if (drag.part === 'move') {
+        const du = p.u - drag.from.u;
+        const dv = p.v - drag.from.v;
+        updateLayout({ camera: tidyCamera(side === 'top' ? { ...c, x: c.x + du, z: c.z + dv } : { ...c, z: c.z + du, y: c.y + dv }) });
+      } else {
+        // Aimed at the pointer: turned (top view) or tilted (side view).
+        const at = toView({ x: c.x, y: c.y, z: c.z }, side, zMin, null);
+        const du = p.u - at.u;
+        const dv = p.v - at.v;
+        const deg = (r: number) => (r * 180) / Math.PI;
+        const snap = (d: number) => (e.shiftKey ? Math.round(d / 5) * 5 : d);
+        if (side === 'top') updateLayout({ camera: tidyCamera({ ...c, yaw: snap(deg(Math.atan2(-du, -dv))) }) });
+        else updateLayout({ camera: tidyCamera({ ...c, pitch: snap(deg(Math.atan2(dv * Math.cos((c.yaw * Math.PI) / 180), Math.max(1e-6, -du)))) }) });
+      }
     } else if (drag.kind === 'newShape') {
       setDrag({ ...drag, size: draftSize(drag, p) });
     }
@@ -2646,6 +2663,62 @@ export function LayoutPage() {
     return <Gizmo side={side} anchor={anchor} box={box} k={k} turn={turn} width={width} height={height} scale={scalable} active={part ? { part, label } : null} touch={coarse} onStart={start} />;
   };
 
+  /**
+   * The front view's camera in the top or side view, as in a 3D editor: its body where it
+   * stands, the edges of what it sees out to the front wall, and a knob on its line of sight.
+   * Drag the body to move it, the knob to aim it (turn from above, tilt from the side; Shift:
+   * 5° steps).
+   */
+  const cameraMarker = (side: ViewSide, k: number) => {
+    const c = layout?.camera;
+    const view = layout ? frontCamera(layout) : null;
+    if (!layout || !c || !view || side === 'front' || playing) return null;
+    const V = (q: { x: number; y: number; z: number }) => toView(q, side, zMin, null);
+    const pos = { x: c.x, y: c.y, z: c.z };
+    const at = V(pos);
+    const fwd = [-view.back[0], -view.back[1], -view.back[2]];
+    // As far as the front wall along its line of sight, but never too short to grab.
+    const reach = Math.max(140 * k, fwd[2] < -1e-6 ? c.z / -fwd[2] : 0);
+    const along = (from: { x: number; y: number; z: number }, dir: number[], t: number) => ({ x: from.x + dir[0] * t, y: from.y + dir[1] * t, z: from.z + dir[2] * t });
+    const knob = V(along(pos, fwd, reach));
+    // The edges of what it sees: through the picture's left and right edges (top view) or its top and bottom (side view).
+    const W = layout.width;
+    const H = layout.height;
+    const edges = (side === 'top' ? [[0, view.v0], [W, view.v0]] : [[view.u0, 0], [view.u0, H]]).map(([u, w]) => {
+      if (view.f == null) {
+        const off = [0, 1, 2].map((i) => (view.right[i] * (u - view.u0) + view.down[i] * (w - view.v0)) / view.s);
+        const start = along(pos, off, 1);
+        return [V(start), V(along(start, fwd, reach))];
+      }
+      const dir = [0, 1, 2].map((i) => (view.right[i] * (u - view.u0) + view.down[i] * (w - view.v0)) / view.f! + fwd[i]);
+      return [at, V(along(pos, dir, reach))];
+    });
+    const active = drag?.kind === 'camera' && drag.side === side ? drag.part : null;
+    const can = tool === 'select' && !panMode;
+    const begin = (part: 'move' | 'aim') => (e: RPointerEvent) => startDrag(e, { kind: 'camera', side, part, from: viewPoint(e, side), original: c }, null, side);
+    return (
+      <g>
+        {edges.map(([a, b], i) => (
+          <line key={i} x1={a.u} y1={a.v} x2={b.u} y2={b.v} stroke="rgba(56,189,248,0.55)" strokeWidth={1.5 * k} strokeDasharray={`${6 * k} ${5 * k}`} pointerEvents="none" />
+        ))}
+        {view.f == null ? <line x1={edges[0][1].u} y1={edges[0][1].v} x2={edges[1][1].u} y2={edges[1][1].v} stroke="rgba(56,189,248,0.35)" strokeWidth={1.5 * k} pointerEvents="none" /> : null}
+        <line x1={at.u} y1={at.v} x2={knob.u} y2={knob.v} stroke="rgba(56,189,248,0.9)" strokeWidth={2 * k} pointerEvents="none" />
+        <g data-handle className={can ? 'cursor-move' : ''} onPointerDown={begin('move')}>
+          <circle cx={at.u} cy={at.v} r={16 * k} fill="transparent" />
+          <rect x={at.u - 11 * k} y={at.v - 8 * k} width={22 * k} height={16 * k} rx={3 * k} fill={active === 'move' ? '#0ea5e9' : '#0c4a6e'} stroke="#38bdf8" strokeWidth={2 * k} />
+          <circle cx={at.u} cy={at.v} r={4 * k} fill="#bae6fd" pointerEvents="none" />
+        </g>
+        <g data-handle className={can ? 'cursor-crosshair' : ''} onPointerDown={begin('aim')}>
+          <circle cx={knob.u} cy={knob.v} r={14 * k} fill="transparent" />
+          <circle cx={knob.u} cy={knob.v} r={7 * k} fill={active === 'aim' ? '#38bdf8' : '#0c4a6e'} stroke="#38bdf8" strokeWidth={2 * k} />
+        </g>
+        <text x={at.u + 16 * k} y={at.v - 12 * k} fontSize={12 * k} fill="#7dd3fc" pointerEvents="none">
+          {active === 'aim' ? `${side === 'top' ? Math.round(c.yaw) : Math.round(c.pitch)}°` : 'Camera'}
+        </text>
+      </g>
+    );
+  };
+
   /** One editable view: the drawing (YardView) and the handles over it, seen through the view's camera. */
   const renderView = (side: ViewSide) => {
     const V = (p: Point) => toView(p, side, zMin, frontCam);
@@ -2958,6 +3031,9 @@ export function LayoutPage() {
           {/* Move, turn and resize handles on the selected object. */}
           {gizmoFor(side, V, k)}
 
+          {/* The camera, from above or the side: drag it to move it, its knob to aim it. */}
+          {cameraMarker(side, k)}
+
           {/* Line being drawn, with the length of the segment under the pointer */}
           {isLineTool(tool) && draft.side === side && draft.pts.length ? (
             <>
@@ -3147,22 +3223,10 @@ export function LayoutPage() {
             </option>
           ))}
         </select>
-        {v === 'front' ? (
-          <label className="flex shrink-0 items-center gap-1" title="Turn the yard to where the picture was taken from (more in the properties, with nothing selected: Front view angle)">
-            <input
-              type="range"
-              aria-label="Front view turned"
-              min={-MAX_YAW}
-              max={MAX_YAW}
-              step={1}
-              value={layout.frontView?.yaw ?? 0}
-              onPointerDown={() => history.newStep()}
-              onChange={(e) => updateLayout({ frontView: tidyFrontView({ ...layout.frontView, yaw: Number(e.target.value) }) })}
-              onDoubleClick={() => updateLayout({ frontView: tidyFrontView({ ...layout.frontView, yaw: 0 }) })}
-              className="h-3 w-20 cursor-pointer accent-sky-400"
-            />
-            <span className="w-7 text-right tabular-nums">{layout.frontView?.yaw ?? 0}°</span>
-          </label>
+        {v === 'front' && layout.camera ? (
+          <span className="shrink-0 rounded bg-sky-500/15 px-1.5 text-sky-300" title="The front view looks through the camera (properties, with nothing selected: Camera)">
+            {layout.camera.projection === 'perspective' ? 'camera' : 'camera, isometric'}
+          </span>
         ) : null}
         <span className="pointer-events-none truncate">
           {VIEW_NOTES[v]}
@@ -3824,7 +3888,7 @@ export function LayoutPage() {
           <PropNote>A scene plays these effects on the real lights when it is picked on the public page, until another scene or color is chosen.</PropNote>
         </PropSection>
         <YardProps layout={layout} m={m} onChange={updateLayout} onMeasure={() => (chooseTool('measure'), setTape(null))} />
-        <FrontViewProps layout={layout} m={m} onChange={(frontView) => updateLayout({ frontView })} />
+        <CameraProps layout={layout} m={m} onChange={(camera) => updateLayout({ camera, frontView: undefined })} />
         <YardCheckProps check={check} onChange={setCheck} layout={layout} stage={stage} m={m} lights={checkLights} />
         {layout.aerial ? (
           <AerialProps
@@ -4709,64 +4773,88 @@ function AngleSlider({ label, value, min, max, hint, onChange }: { label: string
   );
 }
 
-/** A front view angle with its unset settings left out, or undefined for straight on from far away. */
-function tidyFrontView(v: FrontView): FrontView | undefined {
-  const out: FrontView = {};
-  if (v.yaw) out.yaw = Math.max(-MAX_YAW, Math.min(MAX_YAW, Math.round(v.yaw)));
-  if (v.pitch) out.pitch = Math.max(0, Math.min(MAX_PITCH, Math.round(v.pitch)));
-  if (v.distance && v.distance >= 10) out.distance = Math.round(v.distance);
-  if (v.shift && Math.round(v.shift)) out.shift = Math.round(v.shift);
-  return Object.keys(out).length ? out : undefined;
+/** A share (-2..2 of the picture's width) set with a slider, shown in percent. */
+function ShareSlider({ label, value, hint, onChange }: { label: string; value: number; hint?: string; onChange: (v: number) => void }) {
+  const pct = Math.round(value * 1000) / 10;
+  return (
+    <PropRow label={label} hint={hint}>
+      <div className="flex items-center gap-2">
+        <input
+          type="range"
+          aria-label={label}
+          min={-50}
+          max={50}
+          step={0.5}
+          value={Math.max(-50, Math.min(50, pct))}
+          onChange={(e) => onChange(Number(e.target.value) / 100)}
+          onDoubleClick={() => onChange(0)}
+          className="h-7 min-w-0 flex-1 cursor-pointer accent-sky-600 dark:accent-sky-400"
+        />
+        <span className="w-10 shrink-0 text-right text-[11px] text-stone-500 tabular-nums">{pct}%</span>
+      </div>
+    </PropRow>
+  );
 }
 
 /**
- * Where the front view looks at the yard from: the place the picture of the house was taken
- * from. The yard turns under the picture, so the objects line up with it.
+ * The camera the front view looks through, as in a 3D editor: where it stands, which way it
+ * looks, and whether it sees in perspective or straight on. The picture of the house is what it
+ * sees, so set it to where the picture was taken from and the objects line up with it.
  */
-function FrontViewProps({ layout, m, onChange }: { layout: Layout; m: Measure; onChange: (v: FrontView | undefined) => void }) {
-  const v = layout.frontView ?? {};
-  const set = (patch: Partial<FrontView>) => onChange(tidyFrontView({ ...v, ...patch }));
+function CameraProps({ layout, m, onChange }: { layout: Layout; m: Measure; onChange: (c: YardCamera | undefined) => void }) {
+  const c = layout.camera;
+  const scale = layoutScale(layout);
+  const ground = layoutGround(layout);
+  if (!c) {
+    return (
+      <PropSection key="camera" id="camera" title="Camera">
+        <PropNote>
+          The front view is straight on, from far away. Add a camera to look at the yard from where the picture of the house was taken: from off to one side, from above, or up close, in perspective or straight on (isometric).
+          Picture effects are seen through it too.
+        </PropNote>
+        <PropRow label="">
+          <PropButton onClick={() => onChange(tidyCamera(plainCamera(layout, 1.7 * scale, 15 * scale)))}>
+            <Video /> Add a camera
+          </PropButton>
+        </PropRow>
+      </PropSection>
+    );
+  }
+  const set = (patch: Partial<YardCamera>) => onChange(tidyCamera({ ...c, ...patch }));
+  const persp = c.projection === 'perspective';
   return (
-    <PropSection key="frontview" id="frontview" title="Front view angle">
-      <AngleSlider label="Turned" value={v.yaw ?? 0} min={-MAX_YAW} max={MAX_YAW} onChange={(yaw) => set({ yaw })} hint="Seen from farther to the right (more) or the left (less), as from the street" />
-      <AngleSlider label="From above" value={v.pitch ?? 0} min={0} max={MAX_PITCH} onChange={(pitch) => set({ pitch })} hint="Looking down on the yard, as from a window upstairs or a ladder" />
-      <PropNumber
-        label="Distance"
-        hint="How far from the front wall the picture was taken: closer makes what is nearer look bigger. Empty or 0: far away (no perspective)."
-        decimal
-        value={v.distance ? m.show(v.distance) : null}
-        placeholder="far away"
-        min={0}
-        step={m.units === 'm' ? 0.5 : 1}
-        unit={m.units}
-        onChange={(n) => set({ distance: n > 0 ? n * m.per : undefined })}
+    <PropSection key="camera" id="camera" title="Camera">
+      <PropSelect
+        label="Projection"
+        value={c.projection}
+        options={[
+          ['perspective', 'Perspective'],
+          ['orthographic', 'Isometric (no perspective)']
+        ]}
+        onChange={(p: CameraProjection) => onChange(tidyCamera(switchProjection(c, p, layout)))}
+        hint="Perspective: nearer things look bigger, as in a photo. Isometric: sizes stay as they are, at any distance."
       />
-      <PropRow label="Shifted" hint="Moves the whole yard left or right over the picture without turning it: the roofline keeps its shape and perspective. Double-click to center.">
-        <div className="flex items-center gap-2">
-          <input
-            type="range"
-            aria-label="Shifted"
-            min={-Math.round(layout.width / 2)}
-            max={Math.round(layout.width / 2)}
-            step={1}
-            value={v.shift ?? 0}
-            onChange={(e) => set({ shift: Number(e.target.value) })}
-            onDoubleClick={() => set({ shift: 0 })}
-            className="h-7 min-w-0 flex-1 cursor-pointer accent-sky-600 dark:accent-sky-400"
-          />
-          <span className="w-14 shrink-0 text-right text-[11px] text-stone-500 tabular-nums">
-            {v.shift ? `${v.shift < 0 ? '←' : '→'} ${m.text(Math.abs(v.shift))}` : 'none'}
-          </span>
-        </div>
-      </PropRow>
+      <PropDistance label="X (across)" hint="Where it stands, from the left edge of the front view" value={c.x} m={m} onChange={(lu) => set({ x: lu })} />
+      <PropDistance label="Height" hint="Above the ground line" value={ground - c.y} m={m} onChange={(lu) => set({ y: ground - lu })} />
+      <PropDistance label="Depth" hint="From the front wall: plus is toward the street" value={c.z} m={m} onChange={(lu) => set({ z: lu })} />
+      <AngleSlider label="Turned" value={Math.round(c.yaw)} min={-CAMERA_LIMITS.yaw} max={CAMERA_LIMITS.yaw} onChange={(yaw) => set({ yaw })} hint="More looks from farther to the right (as seen from the street), less from the left" />
+      <AngleSlider label="Tilted down" value={Math.round(c.pitch)} min={CAMERA_LIMITS.pitch.min} max={CAMERA_LIMITS.pitch.max} onChange={(pitch) => set({ pitch })} hint="Looking down on the yard (minus: up)" />
+      <AngleSlider label="Roll" value={Math.round(c.roll ?? 0)} min={-CAMERA_LIMITS.roll} max={CAMERA_LIMITS.roll} onChange={(roll) => set({ roll })} hint="Tipped about its line of sight, for a picture that is not level" />
+      {persp ? (
+        <AngleSlider label="Field of view" value={Math.round(c.fov)} min={CAMERA_LIMITS.fov.min} max={120} onChange={(fov) => set({ fov })} hint="How much it sees across the picture: less zooms in" />
+      ) : (
+        <PropDistance label="View width" hint="How much it sees across the picture: less zooms in" value={c.width} min={1} m={m} onChange={(lu) => set({ width: Math.max(10, lu) })} />
+      )}
+      <ShareSlider label="Shift across" value={c.shiftX ?? 0} onChange={(shiftX) => set({ shiftX })} hint="Moves the yard left or right over the picture without changing the perspective (a lens shift). Double-click: none." />
+      <ShareSlider label="Shift down" value={c.shiftY ?? 0} onChange={(shiftY) => set({ shiftY })} hint="Moves the yard up or down over the picture without changing the perspective. Double-click: none." />
       <PropRow label="">
-        <PropButton onClick={() => onChange(undefined)} disabled={!layout.frontView}>
-          <RotateCcw /> Straight on
+        <PropButton onClick={() => onChange(undefined)}>
+          <RotateCcw /> No camera
         </PropButton>
       </PropRow>
       <PropNote>
-        Set where the picture of the house was taken from, and the whole yard turns under it so the objects line up with the picture: a roofline down the side of the house, the trees in front of it. The
-        yard turns about the middle of the front wall at the ground. Shift it to slide the yard left or right into place without changing the angle. Effects drawn as a picture from the street (equalizer, digital rain, hologram…) are seen from this angle and distance too; the shift only moves the view, and games are the same.
+        The front view shows the yard as this camera sees it, under the picture of the house: set it where the picture was taken from. In the top and side views, drag the camera to move it and its round knob to aim it. Effects drawn as a picture
+        from the street (equalizer, digital rain, hologram…) are seen through it too; the shift only moves the view. Games are the same.
       </PropNote>
     </PropSection>
   );

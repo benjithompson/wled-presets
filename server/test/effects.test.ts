@@ -3,6 +3,7 @@ import { defaultSettings, deviceKey, effectDirection, keyDevice, EFFECTS, effect
 import { buildStage, extendLine, fromLedRange, insertPoint, mapSegmentEffects, sampleLayout, segmentLeds, segmentsAfterRemove, type Layout } from '../../shared/layout.ts';
 import { GameHost } from '../src/game/host.ts';
 import { frontCamera, project } from '../../web/src/yard/frontCamera.ts';
+import { plainCamera } from '../../shared/camera.ts';
 import { FramePipeline } from '../src/framePipeline.ts';
 import { LightSender } from '../src/lightSender.ts';
 import { layoutSchema } from '../src/layoutStore.ts';
@@ -441,9 +442,12 @@ describe('picture effects seen from the street', () => {
     for (const [k, j] of [[0, 1], [1, 3], [2, 4], [0, 4]]) expect(d(k, j) / d(2, 4)).toBeCloseTo(e(k, j) / e(2, 4), 3);
     // The shift only moves the picture: the effects see the same.
     const shifted = stageSpace(buildStage({ ...layout, frontView: { ...view, shift: -300 } }), all).street!;
-    expect(Array.from(shifted.x)).toEqual(Array.from(st.x));
-    // Straight on, as before.
-    expect(Array.from(stageSpace(buildStage({ ...layout, frontView: undefined }), all).street!.x)).toEqual(Array.from(stageSpace(stage, all).street!.x));
+    shifted.x.forEach((x, i) => expect(x).toBeCloseTo(st.x[i], 5));
+    // Isometric, straight on: as with no camera.
+    const iso = stageSpace(buildStage({ ...layout, camera: plainCamera(layout, 136, 1200) }), all).street!;
+    const none = stageSpace(stage, all).street!;
+    iso.x.forEach((x, i) => expect(x).toBeCloseTo(none.x[i], 5));
+    iso.y.forEach((y, i) => expect(y).toBeCloseTo(none.y[i], 5));
   });
 
   it('do not light such a line all at once', () => {

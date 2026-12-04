@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { DIRECTIONS, EFFECTS, PALETTES, VIEWS, type Direction, type EffectId, type PaletteId, type View } from '../../shared/effects.ts';
+import { CAMERA_LIMITS, CAMERA_PROJECTIONS, legacyCamera, type YardCamera } from '../../shared/camera.ts';
 import { deviceRuns, FIXTURE_KINDS, FIXTURE_PATTERNS, LAYOUT_WIDTH, MAX_FIXTURE_PIXELS, MAX_PITCH, MAX_YAW, SIDES, SPINS, sampleLayout, TREE_SHAPES, UNITS, ZIGZAGS, type AerialPicture, type Design, type Fixture, type FrontView, type Layout } from '../../shared/layout.ts';
 import type { EffectSettings } from '../../shared/effects.ts';
 import type { LightType } from '../../shared/lights.ts';
@@ -99,6 +100,21 @@ export const layoutShape = z.object({
       shift: z.number().min(-100_000).max(100_000).optional()
     } satisfies SchemaOf<FrontView>)
     .optional(),
+  camera: z
+    .object({
+      x: z.number().min(-200_000).max(200_000),
+      y: z.number().min(-200_000).max(200_000),
+      z: z.number().min(-200_000).max(200_000),
+      yaw: z.number().min(-CAMERA_LIMITS.yaw).max(CAMERA_LIMITS.yaw),
+      pitch: z.number().min(CAMERA_LIMITS.pitch.min).max(CAMERA_LIMITS.pitch.max),
+      roll: z.number().min(-CAMERA_LIMITS.roll).max(CAMERA_LIMITS.roll).optional(),
+      projection: z.enum(CAMERA_PROJECTIONS),
+      fov: z.number().min(CAMERA_LIMITS.fov.min).max(CAMERA_LIMITS.fov.max),
+      width: z.number().min(10).max(1_000_000),
+      shiftX: z.number().min(-CAMERA_LIMITS.shift).max(CAMERA_LIMITS.shift).optional(),
+      shiftY: z.number().min(-CAMERA_LIMITS.shift).max(CAMERA_LIMITS.shift).optional()
+    } satisfies SchemaOf<YardCamera>)
+    .optional(),
   fixtures: z
     .array(
       z.object({
@@ -155,6 +171,14 @@ export const layoutShape = z.object({
     .refine((fs) => new Set(fs.map((f) => f.id)).size === fs.length, 'Object ids must be unique')
 } satisfies SchemaOf<Layout>);
 
+/** A layout with its old front view angle turned into a camera (see cameraOf): the camera is what is kept. */
+export function withCamera<L extends Layout>(layout: L): L {
+  if (!layout.frontView) return layout;
+  const { frontView: _old, ...rest } = layout;
+  const camera = layout.camera ?? legacyCamera(layout.frontView, layout);
+  return { ...rest, ...(camera ? { camera } : {}) } as L;
+}
+
 export const layoutSchema = layoutShape.superRefine((layout, ctx) => {
     // Two objects cannot drive the same LED of a device.
     for (const { overlaps } of deviceRuns(layout).values()) {
@@ -163,7 +187,8 @@ export const layoutSchema = layoutShape.superRefine((layout, ctx) => {
         ctx.addIssue({ code: 'custom', message: `${name(a.fixtureId)} and ${name(b.fixtureId)} use the same LEDs (${b.lo}–${Math.min(a.hi, b.hi)}) on one device` });
       }
     }
-  });
+  })
+  .transform((l) => withCamera(l as Layout) as typeof l);
 
 export function readLayout(db: Db): Layout {
   const raw = db.getSetting(KEY);

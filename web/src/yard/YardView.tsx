@@ -104,7 +104,7 @@ export function YardView({
     const top = side === 'top';
     const sideView = side === 'side';
     // LED positions in view coordinates.
-    // The front view, turned to where its picture was taken from (Layout.frontView).
+    // The front view, through the camera (Layout.camera).
     const cam = side === 'front' ? frontCamera(layout) : null;
     const pos = viewPositions(stage.positions3, side, zMin, cam);
     const view = (p: Point) => toView(p, side, zMin, cam);
