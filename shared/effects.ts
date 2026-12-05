@@ -290,6 +290,17 @@ const EFFECT_INFO = {
     energy: 0.5,
     space: '3d',
     view: false
+  },
+  lighthouse: {
+    name: 'Lighthouses',
+    description: 'Every object turns like a lighthouse, each in its own color that fades to another now and then. A white beam goes round it and a dark band on the far side, so the trees, bushes and shapes seem to spin and the lines turn like screws. Now and then a shimmer of glitter sweeps round the whole yard.',
+    palette: 'party',
+    intensity: 'Yard shimmers',
+    size: 'Band width',
+    energy: 0.45,
+    space: '3d',
+    reverse: 'Turn the other way',
+    view: false
   }
 } satisfies Record<string, Omit<EffectInfo, 'id'>>;
 
@@ -4859,6 +4870,115 @@ const talent: Factory = () => {
   };
 };
 
+/** An angle brought into -π..π. */
+const wrapPi = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+
+/**
+ * Lighthouses: every object turns like a lighthouse, in a color of its own that fades to the next
+ * now and then. A white beam goes round it, and on the far side a dark band, so it looks as if it
+ * spins: a tree or a bush on its trunk, a flat shape as if it turned on a pole (the beam crosses
+ * its face, then the dark band), a line as a screw turning along its length (the bands run along
+ * it), and a bulb flashes as the beam faces the street. Now and then a shimmer of glitter sweeps
+ * round the whole yard, about its middle, once.
+ */
+const lighthouse: Factory = (_n, rand) => {
+  /** One turn of the beam, in effect seconds; each object a little faster or slower. */
+  const TURN = 3.6;
+  /** How long the yard's shimmer takes to go round. */
+  const SWEEP = 3.2;
+  /** How long a stretch of line one turn takes up, in yard units (the yard is 1 across). */
+  const SCREW = 0.3;
+  let sp: Space | null = null;
+  let parts: Parts;
+  /** For each LED: where it is round its object (0 faces the street), and round the yard. */
+  let phi = new Float32Array(0);
+  let around = new Float32Array(0);
+  /** For each object: its pace, where its beam starts, how long it holds a color, and its first color. */
+  let rate = new Float32Array(0);
+  let start = new Float32Array(0);
+  let hold = new Float32Array(0);
+  let hue = new Int32Array(0);
+  let colors: Rgb[] = [];
+  let sweepAt = 0;
+  let sweepFrom = 0;
+
+  const setup = (space: Space, t: number) => {
+    sp = space;
+    parts = partsOf(space);
+    const { list } = parts;
+    const n = space.x.length;
+    phi = new Float32Array(n);
+    around = new Float32Array(n);
+    list.forEach((p) => {
+      const big = Math.max(p.rx, p.ry, p.rz);
+      if (isLineKind(p.kind)) {
+        const a = arcOf(space, p.leds);
+        p.leds.forEach((i, j) => (phi[i] = (2 * Math.PI * a[j]) / SCREW));
+      } else if (p.kind === 'bulb' || big < 2 * space.pitch) for (const i of p.leds) phi[i] = 0;
+      else if (p.rz >= 0.25 * big) for (const i of p.leds) phi[i] = Math.atan2(space.x[i] - p.cx, space.z[i] - p.cz);
+      else for (const i of p.leds) phi[i] = Math.asin(clamp((space.x[i] - p.cx) / Math.max(p.rx, 1e-4), -1, 1));
+    });
+    // Round the yard: stretched to its box, so the shimmer reaches its far corners as soon as its middle.
+    const ax = Math.max(sp.ex, 0.05);
+    const ay = Math.max(sp.ey, 0.05);
+    for (let i = 0; i < n; i++) around[i] = Math.atan2(space.y[i] / ay, space.x[i] / ax);
+    const P = list.length;
+    rate = Float32Array.from({ length: P }, () => (2 * Math.PI * (0.85 + 0.3 * rand())) / TURN);
+    start = Float32Array.from({ length: P }, () => rand() * 2 * Math.PI);
+    hold = Float32Array.from({ length: P }, () => 6 + 5 * rand());
+    hue = Int32Array.from({ length: P }, (_, p) => p);
+    colors = list.map(() => [0, 0, 0] as Rgb);
+    sweepAt = t + 4;
+  };
+
+  return (out, { t, intensity, size, pal, space, reverse }) => {
+    if (space !== sp) setup(space, t);
+    const { list, of } = parts;
+    const P = list.length;
+    if (!P) return;
+    const way = reverse ? -1 : 1;
+    // Each object's color: held, then faded into the next.
+    for (let p = 0; p < P; p++) {
+      const u = t / hold[p] + start[p] / (2 * Math.PI);
+      const k = Math.floor(u);
+      colors[p] = mix(stopAt(pal, hue[p] + k), stopAt(pal, hue[p] + k + 1), smooth(0.55, 1, u - k));
+    }
+    // The yard's shimmer: one turn round the middle, now and then (more often with the intensity).
+    if (t >= sweepAt + SWEEP + 1) {
+      sweepAt = t + (18 - 13 * intensity) * (0.7 + 0.6 * rand());
+      sweepFrom = rand() * 2 * Math.PI;
+    }
+    const tau = t - sweepAt;
+    const sweeping = tau >= 0 && tau < SWEEP + 1;
+    const lead = (2 * Math.PI * 1.1 * tau) / SWEEP;
+    const fade = smooth(0, 0.25, tau) * (1 - smooth(SWEEP - 0.4, SWEEP + 1, tau));
+    const tick = Math.floor(t * 16);
+    const beamW = 0.3 * size;
+    const darkW = 0.8 * size;
+    const n = space.x.length;
+    for (let i = 0; i < n; i++) {
+      const p = of[i];
+      const j = i * 3;
+      const col = colors[p];
+      const d = wrapPi(phi[i] - way * (start[p] + rate[p] * t));
+      const beam = Math.exp(-((d / beamW) ** 2));
+      const dark = Math.exp(-(((Math.PI - Math.abs(d)) / darkW) ** 2));
+      // Lit on the side the beam faces, dark round the back.
+      addRgb(out, j, col, (0.62 + 0.38 * Math.cos(d)) * (1 - 0.95 * dark));
+      addRgb(out, j, mix(col, WHITE, 0.8), 1.25 * beam);
+      if (!sweeping) continue;
+      // How far behind the shimmer's leading edge this LED is (negative: not reached yet).
+      let behind = lead - fract((way * (around[i] - sweepFrom)) / (2 * Math.PI)) * 2 * Math.PI;
+      if (behind > 2 * Math.PI) behind -= 2 * Math.PI;
+      const edge = Math.exp(-((behind / 0.22) ** 2));
+      const glitter = hash01(i, tick) ** 6;
+      const trail = behind > 0 ? Math.exp(-behind / 1.1) * (0.2 + 2.2 * glitter) : 0;
+      const s = fade * (edge + trail);
+      if (s > 0.002) addRgb(out, j, mix(col, WHITE, 0.65), 1.3 * s);
+    }
+  };
+};
+
 const FACTORIES: Record<EffectId, Factory> = {
   solid,
   gradient,
@@ -4913,7 +5033,8 @@ const FACTORIES: Record<EffectId, Factory> = {
   coaster,
   wheel,
   clockwork,
-  talent
+  talent,
+  lighthouse
 };
 
 /** One running effect on `n` LEDs: along a string (1-D), or at the places in `space` (3-D). */
