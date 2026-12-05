@@ -17,6 +17,8 @@ export interface HaEntity {
   outlet: boolean;
   /** A ZHA light: a color can go straight to it as a Zigbee command (see HomeAssistant.set). */
   zigbee?: boolean;
+  /** A group of lights or switches (it lists its members). */
+  group?: boolean;
   /** Its area in Home Assistant, its device, and the integration it comes from ('' when none). */
   area: string;
   device: string;
@@ -28,7 +30,9 @@ export interface HaEntity {
  * light) that powers it, controller and all: switched on before the device, off after it.
  * `lights`: other lights, switched with the lights' power (all and each), the schedule, and
  * scenes and colors, unless they are in `disabled`. `white`: what those lights go back to when
- * the site switches them off (see HaWhite).
+ * the site switches them off (see HaWhite). `power`: when set, Home Assistant controls the power
+ * of every controller with this one light or switch (a group of the plugs, say), and schedules
+ * it: see HaSettings.power.
  */
 export interface HaSettings {
   /** Its address, such as http://192.168.29.29:8123. Empty: not connected. */
@@ -38,6 +42,16 @@ export interface HaSettings {
   /** Lights added but disabled: kept, with their place in the layout, but the site leaves them alone. */
   disabled: string[];
   white: HaWhite;
+  /**
+   * Home Assistant controls the power: the light or switch (a group of the plugs, usually) that
+   * powers every controller, or '' (the site switches the plugs itself). With one, the site
+   * never switches a plug, and its own schedule rests: Home Assistant switches the power on and
+   * off, and the site follows (off: every light off; on: each controller, on at power-up, gets
+   * what plays when it answers). All lights in the site's own switch switch this, with the
+   * lights fading out first; one device switches only its WLED. The plugs above it say which
+   * controller is on which, for the console.
+   */
+  power: string;
 }
 
 /**

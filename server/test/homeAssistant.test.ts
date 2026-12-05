@@ -408,6 +408,81 @@ describe('plugs that power a controller', () => {
   });
 });
 
+describe('when home assistant controls the power', () => {
+  const powered = async () => {
+    ha.states.get('switch.fan')!.state = 'on';
+    expect((await connect({ power: 'switch.fan' })).status).toBe(200);
+    await t.lights.refreshStatus();
+    ha.calls.length = 0;
+    for (const m of [roof, tree]) m.requests.length = 0;
+  };
+  const called = () => ha.calls.map((c) => `${c.service} ${String(c.body.entity_id)}`);
+  afterEach(() => void (ha.states.get('switch.fan')!.state = 'off'));
+
+  it('all lights fade out, then its power goes off; no plug is switched', async () => {
+    await powered();
+    const r = await t.call('PUT', '/api/admin/lights/power', { on: false });
+    expect(r.json.result.failed).toEqual([]);
+    expect(roof.state.on).toBe(false);
+    expect(tree.state.on).toBe(false);
+    expect(ha.states.get('switch.fan')!.state).toBe('off');
+    expect(ha.states.get('switch.roof_psu')!.state).toBe('on');
+    expect(called().filter((c) => !c.includes('light.'))).toEqual(['switch.turn_off switch.fan']);
+    // On: the power comes on.
+    ha.calls.length = 0;
+    await t.call('PUT', '/api/admin/lights/power', { on: true });
+    expect(ha.states.get('switch.fan')!.state).toBe('on');
+    expect(called().filter((c) => !c.includes('light.'))).toEqual(['switch.turn_on switch.fan']);
+    expect(t.lights.allOff()).toBe(false);
+  });
+
+  it('one device switches only its WLED, not its plug', async () => {
+    await powered();
+    await t.call('PUT', '/api/admin/lights/power', { on: false, deviceId: ids[0] });
+    expect(roof.state.on).toBe(false);
+    expect(ha.calls).toEqual([]);
+    expect(ha.states.get('switch.fan')!.state).toBe('on');
+  });
+
+  it('is followed: off in home assistant, every light is off here; on, they are on again', async () => {
+    await powered();
+    t.lights.settleMs = 0;
+    (t.lights as unknown as { pollMs: number }).pollMs = 0;
+    await wait(5);
+    ha.states.get('switch.fan')!.state = 'off';
+    await t.lights.refreshStatus();
+    await t.lights.refreshStatus();
+    expect(ids.every((id) => t.lights.isOff(id))).toBe(true);
+    // A controller that still answers (power of its own) is switched off.
+    await until(() => roof.state.on === false && tree.state.on === false);
+    ha.states.get('switch.fan')!.state = 'on';
+    await t.lights.refreshStatus();
+    await t.lights.refreshStatus();
+    expect(ids.some((id) => t.lights.isOff(id))).toBe(false);
+    await until(() => roof.state.on === true && tree.state.on === true);
+  });
+
+  it('is followed when it was off before the site saw it change (a restart)', async () => {
+    ha.states.get('switch.fan')!.state = 'off';
+    expect((await connect({ power: 'switch.fan' })).status).toBe(200);
+    t.lights.settleMs = 0;
+    (t.lights as unknown as { pollMs: number }).pollMs = 0;
+    await wait(5);
+    await t.lights.refreshStatus();
+    await t.lights.refreshStatus();
+    expect(ids.every((id) => t.lights.isOff(id))).toBe(true);
+  });
+
+  it("is no controller's plug and no light here", async () => {
+    expect((await connect({ power: 'switch.roof_psu' })).status).toBe(400);
+    expect((await connect({ power: 'light.porch' })).status).toBe(400);
+    expect((await connect({ power: 'switch.fan' })).json.power).toBe('switch.fan');
+    // Left out, it stays; '' gives the power back to the site.
+    expect((await connect()).json.power).toBe('switch.fan');
+    expect((await connect({ power: '' })).json.power).toBe('');
+  });
+});
+
 describe('lights added on the devices page', () => {
   it('are kept when the settings are saved, and a plug is never one', async () => {
     await connect();

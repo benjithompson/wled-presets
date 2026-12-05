@@ -139,6 +139,11 @@ export class Lights {
   private haSeen = new Map<string, { state: 'on' | 'off'; at: number; check: number }>();
   /** followHa's checks, counted: one seen in a check is followed at a later one. */
   private haCheck = 0;
+  /**
+   * The check that first saw Home Assistant's power entity off while lights here were on (see
+   * followHa), or null.
+   */
+  private powerOffAt: number | null = null;
   /** When the schedule switches the lights on next (ISO), or null: told to visitors while they are off. */
   lightsOnAt: () => string | null = () => null;
   /** The schedule's night: whether a visitor's pick wakes the lights, and woken, their idle minutes (see LightScheduler). */
@@ -845,6 +850,19 @@ export class Lights {
     return this.ha?.connected() ? (this.ha.settings().plugs[deviceId] ?? null) : null;
   }
 
+  /** The plug the site switches for a device: none when Home Assistant controls the power (see HaSettings.power). */
+  private switchedPlug(deviceId: string): string | null {
+    return this.powerEntity() ? null : this.plugOf(deviceId);
+  }
+
+  /**
+   * The light or switch in Home Assistant that powers every controller, when Home Assistant
+   * controls the power (see HaSettings.power), or null: the site switches the plugs itself.
+   */
+  powerEntity(): string | null {
+    return (this.ha?.connected() && this.ha.settings().power) || null;
+  }
+
   /** A device's name, or a Home Assistant light's. */
   private nameOf(id: string): string {
     if (isHaId(id)) return this.ha?.entity(entityOf(id))?.name ?? entityOf(id);
@@ -883,6 +901,8 @@ export class Lights {
     const haAll = this.ha?.connected() ? this.ha.settings().lights.map(haId) : [];
     const ids = new Set([...target.map((d) => d.id), ...(picked ? haTarget : haAll)]);
     const known = new Set([...all.map((d) => d.id), ...haAll]);
+    // Only lights that are gone, or disabled Home Assistant ones (nothing is sent to them).
+    if (picked && !target.length && !haTarget.length) return { applied: [], skipped: [], failed: [] };
     const c = this.controls();
     const off = on ? c.off.filter((id) => !ids.has(id)) : [...new Set([...c.off, ...ids])];
     this.saveControls({ ...c, off: off.filter((id) => known.has(id)) });
@@ -894,7 +914,9 @@ export class Lights {
     const wasHeld = new Set(Object.keys(this.held()).filter((id) => ids.has(id)));
     this.setHeld(Object.fromEntries(Object.entries(this.held()).filter(([id]) => !ids.has(id))));
     const devices = target.filter((d) => d.enabled && !hold.has(d.id));
-    const result = await this.fanOut(devices.map((device) => ({ device, run: () => this.powerDevice(device, on) })));
+    // All lights, when Home Assistant controls the power: its power entity.
+    const power = !picked ? this.powerEntity() : null;
+    const result = power ? await this.powerAll(devices, on, power) : await this.fanOut(devices.map((device) => ({ device, run: () => this.powerDevice(device, on) })));
     // A device that was getting frames is given back on the next frame, switched off (after any
     // frame still on its way: see LightSender.giveBack).
     this.noteMissed(result);
@@ -919,7 +941,10 @@ export class Lights {
    * off, once the lights have faded out.
    */
   private async powerDevice(d: Device, on: boolean): Promise<FetchResult<unknown>> {
-    const plug = this.plugOf(d.id);
+    const plug = this.switchedPlug(d.id);
+    const power = this.powerEntity();
+    // Home Assistant has the power off: the controller has none to switch on with.
+    if (on && power && this.ha?.entity(power)?.state === 'off' && !this.status.get(d.id)?.online) return { ok: false, status: 409, error: `${this.nameOf(haId(power))} is off in Home Assistant` };
     if (!plug || !this.ha) return this.switchWled(d, on);
     const done = { ok: true as const, status: 200, data: null };
     const failed = (r: { status: number; error: string }) => ({ ok: false as const, status: r.status, error: `Power plug: ${r.error}` });
@@ -939,6 +964,47 @@ export class Lights {
     if (!this.isOff(d.id)) return r;
     const p = await this.ha.set(plug, false);
     return p.ok ? done : failed(p);
+  }
+
+  /**
+   * Every device on or off when Home Assistant controls the power (see HaSettings.power). On:
+   * the power entity first; the controllers boot (WLED on at power-up) and get the switches and
+   * what plays when they answer, and one that is on already is switched on. Off: WLED first, so
+   * the lights fade out, then the power, unless they were switched on again meanwhile.
+   */
+  private async powerAll(devices: Device[], on: boolean, power: string): Promise<ApplyResult> {
+    const ha = this.ha!;
+    const done = { ok: true as const, status: 200, data: null };
+    const powerFailed = (r: { error: string }): ApplyResult => ({ applied: [], skipped: [], failed: [{ deviceId: haId(power), error: r.error }] });
+    if (on) {
+      if (ha.entity(power)?.state !== 'on') {
+        const p = await ha.set(power, true);
+        if (!p.ok) return powerFailed(p);
+      }
+      return this.fanOut(
+        devices.map((device) => ({
+          device,
+          run: async () => {
+            if (this.status.get(device.id)?.online) {
+              const r = await this.switchWled(device, true);
+              if (r.ok) return r;
+            }
+            this.booting.add(device.id);
+            return done;
+          }
+        }))
+      );
+    }
+    for (const d of devices) this.booting.delete(d.id);
+    const online = devices.filter((d) => this.status.get(d.id)?.online);
+    const result = await this.fanOut(online.map((device) => ({ device, run: () => this.switchWled(device, false) })));
+    result.applied.push(...devices.filter((d) => !online.includes(d)).map((d) => d.id));
+    if (online.length) await new Promise((res) => setTimeout(res, this.plugDelayMs));
+    // Switched on again meanwhile: the power stays.
+    if (devices.some((d) => !this.isOff(d.id))) return result;
+    const p = await ha.set(power, false);
+    if (!p.ok) merge(result, powerFailed(p));
+    return result;
   }
 
   /**
@@ -1136,7 +1202,7 @@ export class Lights {
     const d = this.db.getDevice(id);
     if (!d?.enabled) return { ok: false, status: 0, error: 'Unknown device' };
     if (a.mode === 'off') return this.powerDevice(d, false);
-    const plug = this.plugOf(d.id);
+    const plug = this.switchedPlug(d.id);
     if (plug && this.ha && this.ha.entity(plug)?.state !== 'on') {
       const p = await this.ha.set(plug, true);
       if (!p.ok) return { ok: false, status: p.status, error: `Power plug: ${p.error}` };
@@ -1210,12 +1276,17 @@ export class Lights {
       this.haSeen.delete(id);
       if (ha.entity(id)?.state === seen.state && Date.now() - ha.lastWrite(id) >= this.settleMs + this.pollMs) confirmed.push([id, seen.state]);
     }
-    if (!confirmed.length) return;
+    const power = this.powerEntity();
+    const powered = power ? confirmed.find(([id]) => id === power) : undefined;
+    if (power && powered) this.followPower(power, powered[1] === 'on');
+    else if (power) this.powerOffCheck(power, check);
+    if (!confirmed.some(([id]) => id !== power)) return;
     const { plugs } = ha.settings();
     const lights = new Set(this.haLights());
     let c = this.controls();
     const switched: string[] = [];
     for (const [entity, state] of confirmed) {
+      if (entity === power) continue;
       const e = { id: entity };
       const on = state === 'on';
       const ids = [...Object.entries(plugs).filter(([, p]) => p === e.id).map(([id]) => id), ...(lights.has(haId(e.id)) ? [haId(e.id)] : [])];
@@ -1231,6 +1302,51 @@ export class Lights {
     this.log('info', 'power', `${switched.join(', ')} in Home Assistant`);
     this.bus.emit('state');
     if (this.allOff()) {
+      this.cancelRevert();
+      this.onAllOff?.();
+    }
+  }
+
+  /**
+   * Home Assistant controls the power (see HaSettings.power), and its power entity was off at
+   * this check and the one before, while lights here were on (the server started while it was
+   * off, or an event went missing): the site follows it.
+   */
+  private powerOffCheck(power: string, check: number) {
+    const off = this.ha?.entity(power)?.state === 'off' && this.enabledDevices().some((d) => !this.isOff(d.id));
+    if (!off || Date.now() - (this.ha?.lastWrite(power) ?? 0) < this.settleMs + this.pollMs) return void (this.powerOffAt = null);
+    if (this.powerOffAt == null) return void (this.powerOffAt = check);
+    if (check > this.powerOffAt) this.followPower(power, false);
+  }
+
+  /**
+   * Home Assistant switched the power entity (see HaSettings.power): every device follows. Off:
+   * they are off here (a controller that still answers, as it has power of its own, is switched
+   * off). On: they are on; each one gets the switches and what plays when it answers, at once
+   * when it does already.
+   */
+  private followPower(power: string, on: boolean) {
+    this.powerOffAt = null;
+    const c = this.controls();
+    const all = this.db.listDevices();
+    const changed = all.filter((d) => on === c.off.includes(d.id));
+    if (!changed.length) return;
+    const ids = new Set(changed.map((d) => d.id));
+    this.saveControls({ ...c, off: on ? c.off.filter((id) => !ids.has(id)) : [...c.off, ...ids] });
+    this.setHeld(Object.fromEntries(Object.entries(this.held()).filter(([id]) => !ids.has(id))));
+    for (const d of changed) {
+      if (!d.enabled) continue;
+      const online = this.status.get(d.id)?.online === true;
+      if (!on) {
+        this.booting.delete(d.id);
+        if (online) void this.switchWled(d, false);
+      } else if (online) void this.sendSwitches(d).then(() => this.restoreLook(d));
+      else this.booting.add(d.id);
+    }
+    this.log('info', 'power', `${changed.length === all.length ? 'All lights' : changed.length === 1 ? `"${changed[0].name}"` : `${changed.length} lights`} switched ${on ? 'on' : 'off'} in Home Assistant ("${this.nameOf(haId(power))}")`);
+    this.bus.emit('devices');
+    this.bus.emit('state');
+    if (!on && this.allOff()) {
       this.cancelRevert();
       this.onAllOff?.();
     }

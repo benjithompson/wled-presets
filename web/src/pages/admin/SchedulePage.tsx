@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, LocateFixed, MapPin, Moon, Plus, Router as RouterIcon, Sunrise, Sunset, Trash2, X } from 'lucide-react';
+import { CalendarClock, LocateFixed, MapPin, Moon, Plus, Power, Router as RouterIcon, Sunrise, Sunset, Trash2, X } from 'lucide-react';
 import { Link } from 'react-router';
 import { toast } from 'sonner';
 import {
@@ -128,6 +128,8 @@ export function SchedulePage() {
   // The number of on times, and a mark on the place while sunrise and sunset need it.
   const tabs = TABS.map((t) => ({ ...t, badge: t.id === 'times' ? form.periods.length || undefined : t.id === 'place' && missingPlace ? '!' : undefined }));
   const nextOn = runs ? nextEvent(live, now, 'on') : null;
+  // Home Assistant switches the power instead: the schedule rests (see HaSettings.power).
+  const haPower = haView?.url && haView.hasToken ? haView.power : '';
   const nextOff = runs ? nextEvent(live, now, 'off') : null;
 
   const locate = () => {
@@ -165,6 +167,19 @@ export function SchedulePage() {
           save.mutate(form);
         }}
       >
+        {haPower ? (
+          <div className="flex gap-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200 dark:bg-amber-500/10 dark:text-amber-200 dark:ring-amber-500/30">
+            <Power className="mt-0.5 size-4 shrink-0" />
+            <p>
+              Home Assistant controls the power with <span className="font-medium">{haView?.entities.find((e) => e.id === haPower)?.name ?? haPower}</span>, so it switches the lights on and off, and this schedule rests: nothing here switches them, and visitors
+              cannot wake them. It is kept for when the site has the power back (
+              <Link to="/admin/devices?tab=ha" className={tabLink}>
+                Devices → Home Assistant
+              </Link>
+              ).
+            </p>
+          </div>
+        ) : null}
         <Card>
           <div className="space-y-3 p-5">
             <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 text-sm text-stone-600 dark:text-stone-300">

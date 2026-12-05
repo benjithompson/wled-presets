@@ -698,6 +698,8 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     plugs: z.record(z.string().max(64), entityId).default({}),
     /** Left out: the lights in use stay (they are added on the Devices page). */
     lights: z.array(entityId).max(64).optional(),
+    /** Home Assistant controls the power with this light or switch, or '' (see HaSettings.power). Left out: kept. */
+    power: z.union([entityId, z.literal('')]).optional(),
     /** The lights' own white (see HaWhite). Left out: kept. */
     white: z.object({ kelvin: z.number().int().min(HA_KELVIN.min).max(HA_KELVIN.max), brightness: z.number().int().min(1).max(100) }).optional()
   });
@@ -721,10 +723,16 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     if (input.url !== before.url && input.token === undefined && h.hasToken()) throw new HttpError(400, 'Enter the access token again for the new address');
     // A plug is not also a light.
     const plugs = new Set(Object.values(input.plugs));
-    h.save({ url: input.url, plugs: input.plugs, lights: (input.lights ?? before.lights).filter((id) => !plugs.has(id)), disabled: before.disabled, white: input.white ?? before.white }, input.token);
+    const power = input.power ?? before.power;
+    // The power is no one controller's plug, and no light the site switches.
+    if (power && (plugs.has(power) || (input.lights ?? before.lights).includes(power))) throw new HttpError(400, 'That one is a plug or a light here already: pick the group that powers every controller');
+    h.save({ url: input.url, plugs: input.plugs, lights: (input.lights ?? before.lights).filter((id) => !plugs.has(id)), disabled: before.disabled, white: input.white ?? before.white, power }, input.token);
     const token = input.token === undefined ? '' : input.token === null ? ', token removed' : ', new token';
-    lights.log('info', 'settings', `Home Assistant settings changed${token}`, { before, after: h.settings() }, actor(c));
+    const powerText = power === before.power ? '' : power ? `; Home Assistant controls the power ("${h.entity(power)?.name ?? power}"), the schedule rests` : '; the site switches the power again';
+    lights.log('info', 'settings', `Home Assistant settings changed${token}${powerText}`, { before, after: h.settings() }, actor(c));
     if (h.connected()) await h.test();
+    // The schedule rests, or takes over again at its next time.
+    if (power !== before.power) await schedule?.check();
     bus.emit('devices');
     bus.emit('state');
     return c.json(h.view());
