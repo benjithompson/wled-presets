@@ -16,6 +16,8 @@ export const KEY = {
   subnets: 'discoverySubnets',
   currentScene: 'currentPresetId',
   currentColor: 'currentColor',
+  /** The color theme the current scene plays in (a palette id), or '' for its own colors. */
+  currentTheme: 'currentTheme',
   revertAt: 'revertAt',
   gameArea: 'gameArea',
   hiddenGames: 'hiddenGames',

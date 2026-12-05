@@ -336,6 +336,15 @@ const PALETTE_INFO = {
   lava: { name: 'Lava', colors: ['#ff1a00', '#ff7a00', '#ff0060', '#ffc400'], cyclic: true },
   brass: { name: 'Brass and copper', colors: ['#ffa000', '#ff4a10', '#18c8a8', '#c86010'], cyclic: true },
   lamps: { name: 'Red, green, blue', colors: ['#ff0000', '#00ff00', '#0000ff'], cyclic: true },
+  forest: { name: 'Forest', colors: ['#00a020', '#60d818', '#108a50', '#c8e030', '#2a6a10'], cyclic: true },
+  tropical: { name: 'Tropical', colors: ['#00e0c0', '#ff5040', '#ffd000', '#0090ff', '#ff2a90'], cyclic: true },
+  pastel: { name: 'Pastel', colors: ['#ff8ac8', '#90c0ff', '#a0ffb0', '#fff080', '#c8a0ff'], cyclic: true },
+  royal: { name: 'Royal', colors: ['#5000c8', '#ffb000', '#a020ff', '#ffe070'], cyclic: true },
+  autumn: { name: 'Autumn', colors: ['#b01000', '#ff4800', '#ff9000', '#ffc820', '#7a2800'], cyclic: true },
+  patriotic: { name: 'Red, white and blue', colors: ['#ff0010', '#ffffff', '#0030ff'], cyclic: true },
+  valentine: { name: 'Valentine', colors: ['#ff0038', '#ff60b0', '#ffe0ee', '#c00050'], cyclic: true },
+  shamrock: { name: 'Shamrock', colors: ['#00c030', '#50ff60', '#ffc000', '#007a20'], cyclic: true },
+  hanukkah: { name: 'Hanukkah', colors: ['#0030ff', '#ffffff', '#40a0ff', '#c0d4ff'], cyclic: true },
   custom: { name: 'My colors', colors: ['#ff0000', '#00ff00', '#0000ff'], cyclic: true }
 } satisfies Record<string, Omit<PaletteInfo, 'id'>>;
 

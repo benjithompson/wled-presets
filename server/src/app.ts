@@ -25,6 +25,7 @@ import { GAME_CATALOG } from '../../shared/games.ts';
 import { visitorCookie, visitorId, visitorTag } from './visitor.ts';
 import type { Visitor } from './line.ts';
 import { DEFAULT_LINE, ordinal } from '../../shared/line.ts';
+import { themedName, themeOf } from '../../shared/themes.ts';
 import { SCENE_TRANSITION_SECONDS, TRANSITION_CHOICES, type SceneTransitionChoice } from '../../shared/transitions.ts';
 import type { GameHost } from './game/host.ts';
 import type { RoofView } from './roofView.ts';
@@ -468,7 +469,7 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
     line.onShow = (want, who) => {
       takeLights(want.kind === 'scene' ? 'a scene from the line' : 'a color from the line');
       const by = who.admin ? who.actor : { ...who.actor, visitor: visitorTag(who.id) };
-      void (want.kind === 'scene' ? lights.applyScene(want.id, by) : lights.applyColor(want.hex, by)).catch(() => {});
+      void (want.kind === 'scene' ? lights.applyScene(want.id, by, 'user', want.theme ?? null) : lights.applyColor(want.hex, by)).catch(() => {});
     };
   }
 
@@ -511,13 +512,20 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
 
   app.post('/api/scenes/:id/apply', applyLimiter, async (c) => {
     const id = c.req.param('id');
-    const name = lights.publicState().scenes.find((s) => s.id === id)?.name;
-    if (!name) throw new HttpError(404, 'Unknown scene');
+    // A color theme to play it in (see THEMES); none, or no body: the scene's own colors.
+    const { theme: themeId } = await body(c, z.object({ theme: z.string().max(40).nullish() }));
+    const theme = themeOf(themeId);
+    if (themeId && !theme) throw new HttpError(400, 'Unknown color theme');
+    const scene = lights.publicState().scenes.find((s) => s.id === id);
+    if (!scene) throw new HttpError(404, 'Unknown scene');
+    // A theme counts only where it changes something (a scene that draws effects).
+    const used = scene.themeable ? theme : null;
+    const name = themedName(scene.name, used);
     await wakeFor(`a visitor's scene "${name}"`);
-    const queued = askLine(c, { kind: 'scene', id }, name);
+    const queued = askLine(c, { kind: 'scene', id, theme: used?.id ?? null }, name);
     if (queued) return queued;
     takeLights('a scene');
-    const result = await lights.applyScene(id, publicActor(c));
+    const result = await lights.applyScene(id, publicActor(c), 'user', used?.id ?? null);
     if (!result) throw new HttpError(404, 'Unknown scene');
     if (result.applied.length === 0 && !result.effects && !result.starting?.length) return c.json({ error: 'No light responded. Check that the lights are on.', ...result }, 502);
     return c.json(result);

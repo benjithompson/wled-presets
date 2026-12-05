@@ -1,6 +1,7 @@
 import { effectObjects, effectsLook, type EffectSettings } from '../../shared/effects.ts';
 import { sequenceEffects, sequenceObjects, type Sequence } from '../../shared/sequence.ts';
 import { playlistSteps, playlistTransition } from '../../shared/playlist.ts';
+import { takesTheme, themedName, themeEffects, themeOf, type ColorTheme } from '../../shared/themes.ts';
 import type { ApplyResult, Device, DeviceInfo, DeviceWithStatus, LightControls, LogLevel, PublicState, Scene } from '../../shared/types.ts';
 import { readLayout } from './layoutStore.ts';
 import type { Db } from './db.ts';
@@ -158,11 +159,22 @@ export class Lights {
     this.effectPlayer = player;
   }
 
-  /** What a scene plays on the lights: its sequence (when it still exists), or its effects. */
+  /** What a scene plays on the lights: its sequence (when it still exists), or its effects in the current theme. */
   private showOf(scene: Scene | null) {
     if (!scene) return null;
     const sequence = scene.sequenceId ? this.db.getSequence(scene.sequenceId) : null;
-    return sequence ? { sequence } : scene.effects ? { effects: scene.effects } : null;
+    return sequence ? { sequence } : scene.effects ? { effects: themeEffects(scene.effects, this.theme()) } : null;
+  }
+
+  /** The color theme the current scene plays in, or null for its own colors. */
+  private theme(): ColorTheme | null {
+    return themeOf(this.db.getSetting(KEY.currentTheme));
+  }
+
+  /** A scene as it plays now: its effects in the current theme (for the colors Home Assistant lights get). */
+  private themed(scene: Scene): Scene {
+    const theme = this.theme();
+    return theme && scene.effects ? { ...scene, effects: themeEffects(scene.effects, theme) } : scene;
   }
 
   /** After a restart: the scene that was playing plays again, if it has effects or a sequence; a playlist starts again. */
@@ -210,6 +222,7 @@ export class Lights {
       this.stopPlaylist();
       this.effectPlayer?.(null);
       this.db.setSetting(KEY.currentScene, '');
+      this.db.setSetting(KEY.currentTheme, '');
     }
   }
 
@@ -629,16 +642,19 @@ export class Lights {
       const parts = s.playlist ? playlistSteps(s.playlist, list).map((p) => reach(p.scene)) : [reach(s)];
       const look = mergeLooks(parts.flatMap((p) => p.looks));
       const all = parts.flatMap((p) => p.devices);
-      return { id: s.id, name: s.name, online: all.length === 0 ? false : all.some(isOnline), palette: look.colors, energy: look.energy, ...(s.playlist ? { playlist: true } : {}) };
+      const themeable = s.playlist ? playlistSteps(s.playlist, list).some((p) => takesTheme(p.scene)) : takesTheme(s);
+      return { id: s.id, name: s.name, online: all.length === 0 ? false : all.some(isOnline), palette: look.colors, energy: look.energy, ...(s.playlist ? { playlist: true } : {}), ...(themeable ? { themeable } : {}) };
     });
+    const currentSceneId = this.db.getSetting(KEY.currentScene) || null;
     const onlineDevices = enabled.filter((d) => isOnline(d.id)).length;
     return {
       title: settings.siteTitle,
       subtitle: settings.siteSubtitle,
       showColors: settings.showColors,
       scenes,
-      currentSceneId: this.db.getSetting(KEY.currentScene) || null,
+      currentSceneId,
       currentColor: this.db.getSetting(KEY.currentColor) || null,
+      currentTheme: (currentSceneId && this.theme()?.id) || null,
       playlistSceneId: this.playlistScene(),
       anyOnline: onlineDevices > 0,
       onlineDevices,
@@ -677,9 +693,17 @@ export class Lights {
     return out;
   }
 
-  async applyScene(sceneId: string, actor?: Actor, reason: 'user' | 'revert' = 'user'): Promise<ApplyResult | null> {
+  /**
+   * Plays a scene, in a color theme (`themeId`, see THEMES; null or unknown: its own colors). The
+   * theme holds while the scene plays: its playlist's scenes, a restart and an edit keep it.
+   */
+  async applyScene(sceneId: string, actor?: Actor, reason: 'user' | 'revert' = 'user', themeId: string | null = null): Promise<ApplyResult | null> {
     const scene = this.db.getScene(sceneId);
     if (!scene) return null;
+    const theme = themeOf(themeId);
+    // Set before it plays (showOf reads it); back as it was when nothing took the scene.
+    const themeBefore = this.db.getSetting(KEY.currentTheme) || '';
+    this.db.setSetting(KEY.currentTheme, theme?.id ?? '');
     // A scene someone picks comes in with the scene transition; the auto-revert changes at once.
     const transition = reason === 'user' ? sceneTransitionOf(readSettings(this.db)) : null;
     let result: ApplyResult;
@@ -695,18 +719,22 @@ export class Lights {
       this.db.setSetting(KEY.currentScene, scene.id);
       this.db.setSetting(KEY.currentColor, '');
       const { defaultSceneId } = readSettings(this.db);
-      if (scene.id === defaultSceneId) this.cancelRevert();
+      if (scene.id === defaultSceneId && !theme) this.cancelRevert();
       else this.scheduleRevert();
-    } else if (scene.playlist) this.stopPlaylist();
+    } else {
+      if (scene.playlist) this.stopPlaylist();
+      this.db.setSetting(KEY.currentTheme, themeBefore);
+    }
+    const name = themedName(scene.name, theme);
     const first = scene.playlist && this.playlist ? this.db.getScene(this.playlist.showing ?? '')?.name : null;
     this.log(
       result.applied.length || played.objects ? (result.failed.length ? 'warn' : 'info') : 'error',
       reason === 'revert' ? 'auto_revert' : actor?.visitor ? 'visitor' : 'applied',
       (actor?.visitor ? `${visitorLabel(actor.visitor, actor.ip)}: ` : '') +
-      scene.playlist
-        ? `Playlist "${scene.name}" started${first ? ` with "${first}"` : ' with no scene to play'}: ${result.applied.length}/${sent} device(s)${played.objects ? `, effects on ${played.objects} object(s)` : ''}`
-        : `Scene "${scene.name}" applied to ${result.applied.length}/${sent} device(s)${played.objects ? `, effects on ${played.objects} object(s)` : ''}`,
-      { sceneId: scene.id, sceneName: scene.name, ...(actor?.visitor ? { visitor: actor.visitor, ip: actor.ip } : {}), ...result },
+        (scene.playlist
+          ? `Playlist "${name}" started${first ? ` with "${first}"` : ' with no scene to play'}: ${result.applied.length}/${sent} device(s)${played.objects ? `, effects on ${played.objects} object(s)` : ''}`
+          : `Scene "${name}" applied to ${result.applied.length}/${sent} device(s)${played.objects ? `, effects on ${played.objects} object(s)` : ''}`),
+      { sceneId: scene.id, sceneName: scene.name, ...(theme ? { theme: theme.id } : {}), ...(actor?.visitor ? { visitor: actor.visitor, ip: actor.ip } : {}), ...result },
       actor
     );
     this.bus.emit('state');
@@ -739,7 +767,7 @@ export class Lights {
     }
     if (starting.length) result.starting = starting;
     result.effects = played.objects;
-    if (this.ha) merge(result, await this.haShow(mergeLooks(this.sceneReach()(scene).looks).colors, streamed));
+    if (this.ha) merge(result, await this.haShow(mergeLooks(this.sceneReach()(this.themed(scene)).looks).colors, streamed));
     // A preset brings its own brightness: the admin's level goes on after it (WLED applies a
     // preset a moment after the request), and on the devices that play effects.
     const leveled = devices.filter((d) => result.applied.includes(d.id) && this.levelOf(d.id) != null);
@@ -763,6 +791,7 @@ export class Lights {
     merge(result, await this.haShow([color]));
     if (result.applied.length > 0 || starting.length) {
       this.db.setSetting(KEY.currentScene, '');
+      this.db.setSetting(KEY.currentTheme, '');
       this.db.setSetting(KEY.currentColor, color);
       this.scheduleRevert();
     }
@@ -999,7 +1028,7 @@ export class Lights {
     if (!on.length) return;
     const color = this.db.getSetting(KEY.currentColor) || '';
     const scene = this.showingScene();
-    const colors = color ? [color] : scene ? mergeLooks(this.sceneReach()(scene).looks).colors : [];
+    const colors = color ? [color] : scene ? mergeLooks(this.sceneReach()(this.themed(scene)).looks).colors : [];
     await this.haShow(colors, new Set(), new Set(on));
     this.bus.emit('devices');
     this.bus.emit('state');

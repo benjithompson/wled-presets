@@ -3,7 +3,7 @@
 // a turn for one player; a scene or a color plays for a while before the next person in line goes.
 
 /** What someone waits in line for. */
-export type LineWant = { kind: 'game'; game: string } | { kind: 'scene'; id: string } | { kind: 'color'; hex: string };
+export type LineWant = { kind: 'game'; game: string } | { kind: 'scene'; id: string; theme?: string | null } | { kind: 'color'; hex: string };
 
 export interface LineSettings {
   /** Off: no line, the last choice wins at once (fine at home, on the local network). */
