@@ -192,6 +192,55 @@ describe('devices and scenes', () => {
     expect(state.scenes[0].palette.length).toBeGreaterThan(0);
   });
 
+  it('plays a scene in a color theme: every effect takes its palette, until another pick', async () => {
+    await login();
+    const [a] = await addDevices();
+    const plays: (Record<string, any> | null)[] = [];
+    t.lights.setEffectPlayer((show) => {
+      plays.push(show?.effects ?? null);
+      return { devices: [], objects: show?.effects ? 1 : 0 };
+    });
+    const fx = { effect: 'solid', palette: 'custom', colors: ['#ff0000'], speed: 0.5, intensity: 0.5, size: 0.5, brightness: 1 };
+    const scene = (await t.call('POST', '/api/admin/scenes', { name: 'Glow', effects: { '*': fx, roof: { ...fx, effect: 'aurora', palette: 'aurora', colors: undefined } } })).json;
+    const presets = (await t.call('POST', '/api/admin/scenes', { name: 'Presets', devicePresets: { [a]: 2 } })).json;
+
+    let state = (await t.call('GET', '/api/state')).json;
+    expect(state.scenes.find((s: any) => s.id === scene.id).themeable).toBe(true);
+    expect(state.scenes.find((s: any) => s.id === presets.id).themeable).toBeUndefined();
+
+    expect((await t.call('POST', `/api/scenes/${scene.id}/apply`, { theme: 'halloween' })).status).toBe(200);
+    expect(plays.at(-1)).toEqual({ '*': { ...fx, colors: undefined, palette: 'halloween' }, roof: { ...fx, effect: 'aurora', palette: 'halloween', colors: undefined } });
+    expect(Object.values(plays.at(-1)!).every((e: any) => !('colors' in e))).toBe(true);
+    state = (await t.call('GET', '/api/state')).json;
+    expect(state.currentTheme).toBe('halloween');
+    const log = (await t.call('GET', '/api/admin/logs?limit=5')).json;
+    expect(JSON.stringify(log)).toContain('Glow in Halloween');
+
+    // An edit while it plays keeps the theme.
+    await t.call('PUT', `/api/admin/scenes/${scene.id}`, { name: 'Glow', devicePresets: {}, effects: { '*': fx } });
+    expect(plays.at(-1)).toEqual({ '*': { ...fx, colors: undefined, palette: 'halloween' } });
+
+    // Not a theme visitors can pick: refused, and nothing changes.
+    expect((await t.call('POST', `/api/scenes/${scene.id}/apply`, { theme: 'custom' })).status).toBe(400);
+    expect((await t.call('POST', `/api/scenes/${scene.id}/apply`, { theme: 'nope' })).status).toBe(400);
+    expect((await t.call('GET', '/api/state')).json.currentTheme).toBe('halloween');
+
+    // Its own colors again.
+    await t.call('POST', `/api/scenes/${scene.id}/apply`);
+    expect(plays.at(-1)).toEqual({ '*': fx });
+    expect((await t.call('GET', '/api/state')).json.currentTheme).toBeNull();
+
+    // A scene of presets only has nothing to take a theme: it plays as it is.
+    await t.call('POST', `/api/scenes/${scene.id}/apply`, { theme: 'ocean' });
+    await t.call('POST', `/api/scenes/${presets.id}/apply`, { theme: 'ocean' });
+    expect((await t.call('GET', '/api/state')).json.currentTheme).toBeNull();
+
+    // A color ends the theme.
+    await t.call('POST', `/api/scenes/${scene.id}/apply`, { theme: 'ocean' });
+    await t.call('POST', '/api/color', { color: '#ff8800' });
+    expect((await t.call('GET', '/api/state')).json.currentTheme).toBeNull();
+  });
+
   it('changes scenes with the scene transition from the settings', async () => {
     await login();
     const transitions: unknown[] = [];

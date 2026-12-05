@@ -27,6 +27,8 @@ import { Roofline, useRoofStream } from '../components/Roofline.tsx';
 import { LiveYard } from '../yard/LiveYard.tsx';
 import { AdminHeader } from './admin/AdminHeader.tsx';
 import { LevelSlider, PowerButton, switchText, useLightControls, useLightMutations } from '../components/LightControls.tsx';
+import { swatchOf, ThemeStrip } from '../components/ThemeStrip.tsx';
+import { themeOf, type ColorTheme } from '../../../shared/themes.ts';
 
 const KEY = ['public-state'];
 
@@ -57,12 +59,20 @@ export function PublicPage() {
 
   const optimistic = (patch: Partial<PublicState>) => qc.setQueryData<PublicState>(KEY, (s) => (s ? { ...s, ...patch } : s));
 
+  // The color theme scenes play in (null: their own colors). It follows the lights while a scene
+  // that takes one plays; picked while none does, it waits for the next scene picked here.
+  const [theme, setTheme] = useState<ColorTheme | null>(null);
+  const followsTheme = !!state?.scenes.some((s) => s.id === state.currentSceneId && s.themeable);
+  useEffect(() => {
+    if (followsTheme) setTheme(themeOf(state?.currentTheme));
+  }, [followsTheme, state?.currentSceneId, state?.currentTheme]);
+
   const scene = useMutation({
-    mutationFn: (id: string) => api.applyScene(id),
-    onMutate: (id) => {
+    mutationFn: ({ id, theme }: { id: string; theme: ColorTheme | null }) => api.applyScene(id, theme?.id ?? null),
+    onMutate: ({ id, theme }) => {
       setPending(id);
       const prev = qc.getQueryData<PublicState>(KEY);
-      optimistic({ currentSceneId: id, currentColor: null });
+      optimistic({ currentSceneId: id, currentColor: null, currentTheme: theme?.id ?? null });
       return { prev };
     },
     onSuccess: (r, _id, ctx) => {
@@ -113,7 +123,7 @@ export function PublicPage() {
     if (!s) toast.error("That scene isn't here anymore. Pick another one!");
     else if (state.lightsOff && !state.lightsWake) toast.info(`The lights are switched off right now, so ${s.name} can't play.${state.lightsOnAt ? ` They come back on ${soonTime(state.lightsOnAt, { at: true })}.` : ''}`);
     else if (!s.online) toast.info(`${s.name} can't play right now: its lights are offline.`);
-    else if (state.currentSceneId !== s.id) scene.mutate(s.id);
+    else if (state.currentSceneId !== s.id) scene.mutate({ id: s.id, theme: null });
   }, [state, scene]);
 
   // Right after a change of theirs, a visitor waits a few seconds before the next (a throttle).
@@ -122,10 +132,16 @@ export function PublicPage() {
   const off = !!state?.lightsOff && !state.lightsWake;
   const locked = !!cooling || off;
   const busy = pending !== null || locked;
-  const theme = useTheme();
+  const mode = useTheme();
   const speed = useBackgroundSpeed();
-  const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
-  const look = useMemo(() => currentLook(state), [state?.currentColor, state?.currentSceneId, state?.playlistSceneId, state?.scenes]);
+  const dark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const look = useMemo(() => currentLook(state), [state?.currentColor, state?.currentSceneId, state?.currentTheme, state?.playlistSceneId, state?.scenes]);
+  // The scene on the lights now, when a theme changes how it looks: a new theme plays it again.
+  const themedNow = state && !state.currentColor ? state.scenes.find((s) => s.id === state.currentSceneId && s.themeable) : undefined;
+  const pickTheme = (t: ColorTheme | null) => {
+    setTheme(t);
+    if (themedNow && (t?.id ?? null) !== (state?.currentTheme ?? null)) scene.mutate({ id: themedNow.id, theme: t });
+  };
 
   // Taps and long presses on the buttons should not select their text (a phone shows its
   // selection handles); text fields still select.
@@ -178,19 +194,38 @@ export function PublicPage() {
               state.scenes.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-stone-300 p-10 text-center text-sm text-stone-500 dark:border-stone-800">No scenes yet. An admin can add them.</div>
               ) : (
-                <div className={cn('grid gap-2 sm:gap-3', TILE_GRID)}>
-                  {state.scenes.map((s) => (
-                    <SceneTile
-                      key={s.id}
-                      scene={s}
-                      active={state.currentSceneId === s.id}
-                      loading={pending === s.id}
-                      busy={busy}
-                      locked={locked}
-                      onPick={() => scene.mutate(s.id)}
-                    />
-                  ))}
-                </div>
+                <>
+                  {state.scenes.some((s) => s.themeable) ? (
+                    <div className="mb-3 sm:mb-4">
+                      <ThemeStrip value={theme?.id ?? null} disabled={!state.anyOnline || busy} onPick={pickTheme} />
+                      <p className="mt-1 text-xs text-stone-500 dark:text-stone-400" aria-live="polite">
+                        {!theme ? (
+                          'Scenes play in their own colors. Pick a theme to change them.'
+                        ) : themedNow && state.currentTheme === theme.id ? (
+                          <>
+                            <b className="font-semibold text-stone-700 dark:text-stone-200">{themedNow.name}</b> plays in {theme.name}. Scenes you pick play in it too.
+                          </>
+                        ) : (
+                          <>Pick a scene to play it in {theme.name}.</>
+                        )}
+                      </p>
+                    </div>
+                  ) : null}
+                  <div className={cn('grid gap-2 sm:gap-3', TILE_GRID)}>
+                    {state.scenes.map((s) => (
+                      <SceneTile
+                        key={s.id}
+                        scene={s}
+                        theme={s.themeable ? theme : null}
+                        active={state.currentSceneId === s.id}
+                        loading={pending === s.id}
+                        busy={busy}
+                        locked={locked}
+                        onPick={() => scene.mutate({ id: s.id, theme: s.themeable ? theme : null })}
+                      />
+                    ))}
+                  </div>
+                </>
               )
             }
           />
@@ -284,7 +319,8 @@ function HomeChoices({
         </section>
       ) : null}
 
-      <div>
+      {/* min-w-0: the theme strip scrolls inside the column, not widens it. */}
+      <div className="min-w-0">
         {tabs.length > 1 ? (
           <div
             role="tablist"
@@ -348,6 +384,7 @@ function HomeChoices({
 /** One scene: a small tile with its name and its colors along the bottom. The one playing is lit up (no mark: the name needs the room); a spinner while it starts, a mark when offline. */
 function SceneTile({
   scene: s,
+  theme,
   active,
   loading,
   busy,
@@ -355,13 +392,16 @@ function SceneTile({
   onPick
 }: {
   scene: PublicScene;
+  /** The color theme it plays in when picked: its strip shows the theme's colors. */
+  theme: ColorTheme | null;
   active: boolean;
   loading: boolean;
   busy: boolean;
   locked: boolean;
   onPick: () => void;
 }) {
-  const swatch = s.palette.length ? s.palette : ['#f59e0b'];
+  const palette = theme ? theme.colors : s.palette;
+  const swatch = palette.length ? palette : ['#f59e0b'];
   return (
     <button
       type="button"
@@ -370,11 +410,11 @@ function SceneTile({
       title={s.online ? s.name : `${s.name} (offline)`}
       onClick={(e) => {
         burst(e.currentTarget);
-        fieldBurst(e.currentTarget, s.palette);
+        fieldBurst(e.currentTarget, palette);
         fieldPreview(null);
         onPick();
       }}
-      onPointerEnter={(e) => e.pointerType === 'mouse' && s.online && fieldPreview({ colors: s.palette, energy: s.energy })}
+      onPointerEnter={(e) => e.pointerType === 'mouse' && s.online && fieldPreview({ colors: palette, energy: s.energy })}
       onPointerLeave={() => fieldPreview(null)}
       style={
         {
@@ -669,9 +709,17 @@ function NowPlaying({ state, line }: { state: PublicState; line: LineView | null
   }
   const scene = playingScene(state);
   if (!scene) return null;
+  const theme = scene.themeable ? themeOf(state.currentTheme) : null;
   return (
     <span className={chip} aria-live="polite">
       <Sparkles className="size-3.5 text-accent-500" /> Now playing <b className={name}>{scene.name}</b>
+      {theme ? (
+        <>
+          {' '}in
+          <span className="size-3 rounded-full ring-1 ring-stone-900/15 dark:ring-white/20" style={{ background: swatchOf(theme.colors) }} aria-hidden />
+          <b className={name}>{theme.name}</b>
+        </>
+      ) : null}
     </span>
   );
 }
@@ -690,7 +738,8 @@ function currentLook(state: PublicState | undefined): Look {
     return { colors: [c, mixHex(c, '#ffffff', 0.45), mixHex(c, '#000000', 0.35)], energy: 0.18 };
   }
   const scene = playingScene(state);
-  return scene ? { colors: scene.palette, energy: scene.energy } : { colors: [], energy: 0.3 };
+  const theme = themeOf(state.currentTheme);
+  return scene ? { colors: theme && scene.themeable ? theme.colors : scene.palette, energy: scene.energy } : { colors: [], energy: 0.3 };
 }
 
 const mixHex = (a: string, b: string, t: number) => hex(mix(fromHex(a), fromHex(b), t));

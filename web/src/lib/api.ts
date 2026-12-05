@@ -134,7 +134,8 @@ export const api = {
   },
 
   state: () => request<PublicState>('/api/state'),
-  applyScene: (id: string) => request<ApplyResult | Queued>(`/api/scenes/${encodeURIComponent(id)}/apply`, { method: 'POST' }),
+  /** Plays a scene, in a color theme (a palette id, see THEMES) or its own colors. */
+  applyScene: (id: string, theme: string | null = null) => request<ApplyResult | Queued>(`/api/scenes/${encodeURIComponent(id)}/apply`, theme ? { body: { theme } } : { method: 'POST' }),
   applyColor: (color: string) => request<ApplyResult | Queued>('/api/color', { body: { color } }),
   leaveLine: () => request<{ ok: true }>('/api/line/leave', { method: 'POST' }),
   line: () => request<LineAdmin>('/api/admin/line'),

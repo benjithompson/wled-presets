@@ -128,6 +128,8 @@ export interface PublicScene {
   energy: number;
   /** A playlist: it plays other scenes in turn. */
   playlist?: boolean;
+  /** It draws effects, so it plays in a color theme (see shared/themes.ts); a playlist, when one of its scenes does. */
+  themeable?: boolean;
 }
 
 export interface PublicState {
@@ -137,6 +139,8 @@ export interface PublicState {
   scenes: PublicScene[];
   currentSceneId: string | null;
   currentColor: string | null;
+  /** The color theme the current scene plays in (a palette id, see THEMES), or null for its own colors. */
+  currentTheme: string | null;
   /** When the current scene is a playlist: the scene of it that plays now. */
   playlistSceneId?: string | null;
   anyOnline: boolean;
