@@ -830,4 +830,74 @@ describe('3-D effects that play the yard object by object', () => {
     expect(crowded).toBe(0);
     expect(finale).toBe(objects.length);
   });
+
+  it('lighthouses: a white beam goes round every object with a dark band opposite, and each fades to new colors', () => {
+    const tree = stage.fixtures.findIndex((f) => f.kind === 'tree');
+    const cx = objects[tree].reduce((s, i) => s + stage.positions3[i * 3], 0) / objects[tree].length;
+    const sides = new Set<number>();
+    const beamed = new Set<number>();
+    const darkened = new Set<number>();
+    let both = 0;
+    const chroma = (out: Float32Array, leds: number[]) => {
+      const c = [0, 0, 0];
+      for (const i of leds) for (let k = 0; k < 3; k++) c[k] += out[i * 3 + k] / (sum(out, i) || 1) / leds.length;
+      return c;
+    };
+    let early: number[][] = [];
+    let late: number[][] = [];
+    // With the least intensity the yard shimmers at 4 s, then not again before 20 s.
+    play(
+      'lighthouse',
+      13,
+      (out, t) => {
+        if (t > 3.5 && t < 8.5) return;
+        objects.forEach((leds, o) => {
+          if (leds.some((i) => white(out, i) > 0.5)) beamed.add(o);
+          if (leds.some((i) => sum(out, i) < 0.15)) darkened.add(o);
+        });
+        // The beam crosses the tree from side to side, with its dark side lit up meanwhile.
+        const lit = objects[tree].filter((i) => white(out, i) > 0.5);
+        if (lit.length) sides.add(Math.sign(lit.reduce((s, i) => s + stage.positions3[i * 3], 0) / lit.length - cx));
+        if (lit.length && objects[tree].some((i) => sum(out, i) < 0.15)) both++;
+        if (Math.abs(t - 2) < 1e-6) early = objects.map((leds) => chroma(out, leds));
+        if (Math.abs(t - 13) < 1e-6) late = objects.map((leds) => chroma(out, leds));
+      },
+      { intensity: 0 }
+    );
+    expect(beamed.size).toBe(objects.length);
+    expect(darkened.size).toBe(objects.length);
+    expect(sides).toEqual(new Set([-1, 1]));
+    expect(both).toBeGreaterThan(30);
+    const changed = early.filter((c, o) => Math.abs(c[0] - late[o][0]) + Math.abs(c[1] - late[o][1]) + Math.abs(c[2] - late[o][2]) > 0.15);
+    expect(changed.length).toBeGreaterThanOrEqual(objects.length - 1);
+  });
+
+  it('lighthouses: now and then a shimmer sweeps round the whole yard', () => {
+    const left = stage.fixtures.findIndex((f) => f.id === 'tree-l');
+    const right = stage.fixtures.findIndex((f) => f.id === 'tree-r');
+    const share = (out: Float32Array, leds: number[]) => leds.filter((i) => white(out, i) > 0.5).length / leds.length;
+    const all = objects.flat();
+    let calm = 0;
+    let shimmer = 0;
+    const peak = [0, 0];
+    const peakAt = [0, 0];
+    play(
+      'lighthouse',
+      9,
+      (out, t) => {
+        const s = share(out, all);
+        if (t < 3.8) calm = Math.max(calm, s);
+        else shimmer = Math.max(shimmer, s);
+        [left, right].forEach((o, k) => {
+          const v = share(out, objects[o]);
+          if (t >= 3.8 && v > peak[k]) [peak[k], peakAt[k]] = [v, t];
+        });
+      },
+      { intensity: 1 }
+    );
+    expect(shimmer).toBeGreaterThan(calm + 0.08);
+    // It goes round: the trees at either side of the yard shine at different times.
+    expect(Math.min(...peak)).toBeGreaterThan(0.25);
+    expect(Math.abs(peakAt[0] - peakAt[1])).toBeGreaterThan(0.6);
+  });
 });

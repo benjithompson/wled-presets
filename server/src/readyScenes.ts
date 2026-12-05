@@ -22,7 +22,8 @@ export const READY_SCENES: ReadyScene[] = [
   { key: 'coaster', name: 'Roller coaster', effect: yard('coaster', { intensity: 0.6 }) },
   { key: 'wheel', name: 'Prize wheel', effect: yard('wheel') },
   { key: 'clockwork', name: 'Clockwork', effect: yard('clockwork', { intensity: 0.7 }) },
-  { key: 'talent', name: 'Talent show', effect: yard('talent') }
+  { key: 'talent', name: 'Talent show', effect: yard('talent') },
+  { key: 'lighthouse', name: 'Lighthouses', effect: yard('lighthouse') }
 ];
 
 /** The keys of the ready-made scenes this install has had. */
