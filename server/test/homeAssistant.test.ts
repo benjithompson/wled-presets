@@ -408,6 +408,27 @@ describe('plugs that power a controller', () => {
   });
 });
 
+describe('a controller whose power comes back', () => {
+  it('is on here when it boots on, and shows what plays, though it was switched off before', async () => {
+    await t.lights.refreshStatus();
+    await t.call('POST', '/api/color', { color: '#00ff00' });
+    await t.call('PUT', '/api/admin/lights/power', { on: false, deviceId: ids[0] });
+    expect(roof.state.on).toBe(false);
+    t.lights.settleMs = 0;
+    (t.lights as unknown as { pollMs: number }).pollMs = 0;
+    await wait(5);
+    // Its power goes, and comes back: WLED boots on.
+    const port = roof.port;
+    await roof.close();
+    for (let i = 0; i < 3; i++) await t.lights.refreshStatus();
+    roof = await startMockWled(port, 'Roof');
+    for (let i = 0; i < 2; i++) await t.lights.refreshStatus();
+    await until(() => !t.lights.isOff(ids[0]));
+    await until(() => roof.requests.some((q) => q.method === 'POST' && JSON.stringify(q.body).includes('[0,255,0]')));
+    expect(roof.state.on).toBe(true);
+  }, 10_000);
+});
+
 describe('when home assistant controls the power', () => {
   const powered = async () => {
     ha.states.get('switch.fan')!.state = 'on';
@@ -444,34 +465,59 @@ describe('when home assistant controls the power', () => {
     expect(ha.states.get('switch.fan')!.state).toBe('on');
   });
 
-  it('is followed: off in home assistant, every light is off here; on, they are on again', async () => {
+  it('is followed as the hardware is: off, a controller that loses power is off here; on, it is on and gets what plays', async () => {
     await powered();
+    await t.call('POST', '/api/color', { color: '#00ff00' });
     t.lights.settleMs = 0;
     (t.lights as unknown as { pollMs: number }).pollMs = 0;
     await wait(5);
+    // The roof loses its power; the tree has power of its own, and stays on.
+    const port = roof.port;
+    await roof.close();
     ha.states.get('switch.fan')!.state = 'off';
-    await t.lights.refreshStatus();
-    await t.lights.refreshStatus();
-    expect(ids.every((id) => t.lights.isOff(id))).toBe(true);
-    // A controller that still answers (power of its own) is switched off.
-    await until(() => roof.state.on === false && tree.state.on === false);
+    for (let i = 0; i < 3; i++) await t.lights.refreshStatus();
+    expect(t.lights.isOff(ids[0])).toBe(true);
+    expect(t.lights.isOff(ids[1])).toBe(false);
+    expect(tree.state.on).toBe(true);
+    // Power on: the roof boots (WLED on at power-up), is on here, and gets the color.
+    roof = await startMockWled(port, 'Roof');
     ha.states.get('switch.fan')!.state = 'on';
-    await t.lights.refreshStatus();
-    await t.lights.refreshStatus();
+    for (let i = 0; i < 3; i++) await t.lights.refreshStatus();
     expect(ids.some((id) => t.lights.isOff(id))).toBe(false);
-    await until(() => roof.state.on === true && tree.state.on === true);
-  });
+    await until(() => roof.requests.some((q) => q.method === 'POST' && JSON.stringify(q.body).includes('[0,255,0]')));
+    expect(roof.state.on).toBe(true);
+  }, 10_000);
 
-  it('is followed when it was off before the site saw it change (a restart)', async () => {
+  it('a controller that powers on by itself is on here, even after a switch it missed', async () => {
+    await powered();
+    const port = roof.port;
+    await roof.close();
+    for (let i = 0; i < 2; i++) await t.lights.refreshStatus();
+    // Switched off while it had no power: the off is not kept for it.
+    await t.call('PUT', '/api/admin/lights/power', { on: false });
+    await t.call('PUT', '/api/admin/lights/power', { on: true });
+    ha.calls.length = 0;
+    roof = await startMockWled(port, 'Roof');
+    for (let i = 0; i < 2; i++) await t.lights.refreshStatus();
+    await wait(100);
+    expect(roof.state.on).toBe(true);
+    expect(t.lights.isOff(ids[0])).toBe(false);
+  }, 10_000);
+
+  it('is followed when it was off before the site saw it change (a restart), as the hardware is', async () => {
     ha.states.get('switch.fan')!.state = 'off';
     expect((await connect({ power: 'switch.fan' })).status).toBe(200);
     t.lights.settleMs = 0;
     (t.lights as unknown as { pollMs: number }).pollMs = 0;
     await wait(5);
-    await t.lights.refreshStatus();
-    await t.lights.refreshStatus();
-    expect(ids.every((id) => t.lights.isOff(id))).toBe(true);
-  });
+    // The roof has no power; the tree has its own.
+    const port = roof.port;
+    await roof.close();
+    for (let i = 0; i < 4; i++) await t.lights.refreshStatus();
+    expect(t.lights.isOff(ids[0])).toBe(true);
+    expect(t.lights.isOff(ids[1])).toBe(false);
+    roof = await startMockWled(port, 'Roof');
+  }, 10_000);
 
   it("is no controller's plug and no light here", async () => {
     expect((await connect({ power: 'switch.roof_psu' })).status).toBe(400);
