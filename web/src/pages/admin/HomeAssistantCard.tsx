@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, KeyRound, Lightbulb, Plug, RefreshCw, Sun, X, XCircle } from 'lucide-react';
+import { CheckCircle2, KeyRound, Lightbulb, Plug, Power, RefreshCw, Sun, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { cleanWhite, HA_KELVIN, type HaEntity, type HaSettings, type HaView } from '../../../../shared/homeAssistant.ts';
 import type { DeviceWithStatus } from '../../../../shared/types.ts';
@@ -29,8 +29,9 @@ export function HomeAssistantCard({ devices }: { devices: DeviceWithStatus[] }) 
   const [form, setForm] = useState<HaSettings | null>(null);
   const [token, setToken] = useState('');
   const [picking, setPicking] = useState<DeviceWithStatus | null>(null);
+  const [pickingPower, setPickingPower] = useState(false);
   useEffect(() => {
-    if (data && !form) setForm({ url: data.url || 'http://192.168.29.29:8123', plugs: data.plugs, lights: data.lights, disabled: data.disabled, white: data.white });
+    if (data && !form) setForm({ url: data.url || 'http://192.168.29.29:8123', plugs: data.plugs, lights: data.lights, disabled: data.disabled, white: data.white, power: data.power });
   }, [data, form]);
 
   const done = (v: HaView) => {
@@ -39,11 +40,11 @@ export function HomeAssistantCard({ devices }: { devices: DeviceWithStatus[] }) 
     void qc.invalidateQueries({ queryKey: ['admin', 'lights'] });
   };
   const save = useMutation({
-    mutationFn: (t: string | null | undefined) => api.saveHomeAssistant({ url: form!.url, plugs: form!.plugs, white: cleanWhite(form!.white), ...(t !== undefined ? { token: t } : {}) }),
+    mutationFn: (t: string | null | undefined) => api.saveHomeAssistant({ url: form!.url, plugs: form!.plugs, white: cleanWhite(form!.white), power: form!.power, ...(t !== undefined ? { token: t } : {}) }),
     onSuccess: (v, t) => {
       done(v);
       setToken('');
-      setForm({ url: v.url, plugs: v.plugs, lights: v.lights, disabled: v.disabled, white: v.white });
+      setForm({ url: v.url, plugs: v.plugs, lights: v.lights, disabled: v.disabled, white: v.white, power: v.power });
       if (t === null) toast.success('Token removed');
       else if (v.status && !v.status.ok) toast.warning(`Saved, but ${v.status.error.charAt(0).toLowerCase()}${v.status.error.slice(1)}`);
       else toast.success('Home Assistant saved');
@@ -60,22 +61,23 @@ export function HomeAssistantCard({ devices }: { devices: DeviceWithStatus[] }) 
     );
   }
 
-  const changed = token.trim() !== '' || JSON.stringify({ url: form.url, plugs: form.plugs, white: form.white }) !== JSON.stringify({ url: data.url, plugs: data.plugs, white: data.white });
+  const changed = token.trim() !== '' || JSON.stringify({ url: form.url, plugs: form.plugs, white: form.white, power: form.power }) !== JSON.stringify({ url: data.url, plugs: data.plugs, white: data.white, power: data.power });
   const usedAsPlug = new Set(Object.values(form.plugs));
   const byId = new Map(data.entities.map((e) => [e.id, e]));
-  const missing = [...Object.values(form.plugs), ...form.lights].filter((id) => data.entities.length && !data.entities.some((e) => e.id === id));
+  const powerEntity = form.power ? byId.get(form.power) : undefined;
+  const missing = [...Object.values(form.plugs), ...form.lights, ...(form.power ? [form.power] : [])].filter((id) => data.entities.length && !data.entities.some((e) => e.id === id));
   const setPlug = (deviceId: string, entity: string) => {
     const next = { ...form.plugs };
     if (entity) next[deviceId] = entity;
     else delete next[deviceId];
-    setForm({ ...form, plugs: next, lights: form.lights.filter((l) => l !== entity) });
+    setForm({ ...form, plugs: next, lights: form.lights.filter((l) => l !== entity), power: form.power === entity ? '' : form.power });
   };
 
   return (
     <Card>
       <CardHeader
         title="Home Assistant"
-        description="Smart plugs that power the WLED controllers, and other lights to switch with them."
+        description="Who switches the power, the smart plugs that power the WLED controllers, and other lights to switch with them."
         actions={<HaStatus view={data} />}
       />
       <form
@@ -121,10 +123,50 @@ export function HomeAssistantCard({ devices }: { devices: DeviceWithStatus[] }) 
           <>
             <section>
               <h3 className="flex items-center gap-1.5 text-sm font-medium">
+                <Power className="size-4 text-stone-400" /> Who switches the power
+              </h3>
+              <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
+                {form.power
+                  ? "Home Assistant: it switches the controllers' power, and keeps the schedule. The site follows it (off: every light off; on: each controller gets what plays once it has started) and never switches a plug, and its own schedule rests. All lights in the site's switch switches this, after the lights fade out. Set each controller to come on at power-up (its WLED settings → Power-up), so it lights up when the power comes on."
+                  : 'This site: it switches the plugs below with its lights, and its schedule switches them on and off. Or let Home Assistant do it: pick the light or switch that powers every controller (a group of the plugs, say).'}
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl px-3 py-2.5 ring-1 ring-stone-200 dark:ring-stone-800">
+                {form.power ? (
+                  <>
+                    {powerEntity ? <EntityIcon e={powerEntity} /> : null}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium">{powerEntity?.name ?? form.power}</div>
+                      <div className="truncate font-mono text-xs text-stone-500">
+                        {form.power}
+                        {powerEntity ? <span className="font-sans capitalize">{` · ${powerEntity.state}`}</span> : null}
+                      </div>
+                    </div>
+                    <Button size="sm" onClick={() => setPickingPower(true)}>
+                      Change
+                    </Button>
+                    <Button size="sm" variant="ghost" aria-label="The site switches the power again" onClick={() => setForm({ ...form, power: '' })}>
+                      <X />
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <div className="min-w-0 flex-1 text-sm">This site</div>
+                    <Button size="sm" onClick={() => setPickingPower(true)}>
+                      Let Home Assistant
+                    </Button>
+                  </>
+                )}
+              </div>
+            </section>
+
+            <section>
+              <h3 className="flex items-center gap-1.5 text-sm font-medium">
                 <Plug className="size-4 text-stone-400" /> Power plugs
               </h3>
               <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
-                The plug that powers a controller and its lights. Switching the device off turns WLED off, then the plug; on turns the plug on, and the controller gets what plays once it has started.
+                {form.power
+                  ? 'The plug that powers each controller, shown with it in the console. Home Assistant switches them; the site follows a plug switched off.'
+                  : 'The plug that powers a controller and its lights. Switching the device off turns WLED off, then the plug; on turns the plug on, and the controller gets what plays once it has started.'}
               </p>
               <div className="mt-3 overflow-hidden rounded-xl ring-1 ring-stone-200 dark:ring-stone-800">
                 <table className="w-full text-left text-sm">
@@ -253,6 +295,20 @@ export function HomeAssistantCard({ devices }: { devices: DeviceWithStatus[] }) 
           </Button>
         </div>
       </form>
+      <PowerPicker
+        open={pickingPower}
+        entities={data.entities}
+        current={form.power}
+        taken={(id) => {
+          const d = devices.find((x) => form.plugs[x.id] === id);
+          return d ? `Powers ${d.name}` : form.lights.includes(id) ? 'A light here' : null;
+        }}
+        onClose={() => setPickingPower(false)}
+        onPick={(entity) => {
+          setForm({ ...form, power: entity });
+          setPickingPower(false);
+        }}
+      />
       <PlugPicker
         device={picking}
         entities={data.entities}
@@ -265,6 +321,50 @@ export function HomeAssistantCard({ devices }: { devices: DeviceWithStatus[] }) 
         }}
       />
     </Card>
+  );
+}
+
+/**
+ * Picks the light or switch that powers every controller, when Home Assistant controls the power
+ * (see HaSettings.power): groups first, then switches, then lights. Not a controller's own plug,
+ * and not a light the site switches.
+ */
+function PowerPicker({
+  open,
+  entities,
+  current,
+  taken,
+  onClose,
+  onPick
+}: {
+  open: boolean;
+  entities: HaEntity[];
+  current: string;
+  taken: (id: string) => string | null;
+  onClose: () => void;
+  onPick: (entity: string) => void;
+}) {
+  return (
+    <Dialog open={open} onClose={onClose} size="xl" title="Home Assistant controls the power" description="The light or switch in Home Assistant that powers every controller: a group of their plugs, say. Groups come first.">
+      {open ? (
+        <div className="pb-4">
+          <EntityTable
+            entities={entities}
+            rank={(e) => (e.id === current ? -2 : e.group ? -1 : kindOf(e) === 'switch' ? 0 : kindOf(e) === 'light' ? 1 : 2)}
+            action={(e) => {
+              if (e.id === current) return <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Chosen</span>;
+              const why = taken(e.id);
+              if (why) return <span className="text-xs text-stone-500">{why}</span>;
+              return (
+                <Button size="sm" onClick={() => onPick(e.id)}>
+                  Use
+                </Button>
+              );
+            }}
+          />
+        </div>
+      ) : null}
+    </Dialog>
   );
 }
 

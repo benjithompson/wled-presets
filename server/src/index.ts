@@ -128,7 +128,9 @@ const viewSources = {
 // In its night, visitors wake the lights, and they go off again when nobody uses them.
 const schedule = new LightScheduler(db, lights, bus, {
   afterOff: () => lights.onAllOff?.(),
-  busy: () => host.playingGame || host.line.holder() != null || host.line.waitingCount() > 0
+  busy: () => host.playingGame || host.line.holder() != null || host.line.waitingCount() > 0,
+  // Home Assistant switches the power instead (see HaSettings.power).
+  paused: () => lights.powerEntity() != null
 });
 lights.lightsOnAt = () => schedule.nextOnAt();
 lights.nightWake = () => ({ wake: schedule.canWake(), idleMinutes: schedule.idleMinutes() });

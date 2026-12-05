@@ -4,7 +4,7 @@ import type { Db } from './db.ts';
 import type { FetchResult } from './wled.ts';
 import { HaSocket } from './haSocket.ts';
 
-const KEY = { url: 'haUrl', token: 'haToken', plugs: 'haPlugs', lights: 'haLights', disabled: 'haDisabled', white: 'haWhite', tinted: 'haTinted', fps: 'haFps', inflight: 'haInflight', fade: 'haFade', direct: 'haDirect' } as const;
+const KEY = { url: 'haUrl', power: 'haPower', token: 'haToken', plugs: 'haPlugs', lights: 'haLights', disabled: 'haDisabled', white: 'haWhite', tinted: 'haTinted', fps: 'haFps', inflight: 'haInflight', fade: 'haFade', direct: 'haDirect' } as const;
 
 /** Zigbee clusters and commands for a color sent straight to a ZHA light (see HomeAssistant.set). */
 const ZCL = { level: 0x0008, color: 0x0300, moveToLevel: 0x00, moveToColor: 0x07 } as const;
@@ -66,7 +66,7 @@ const COLOR_MODES = new Set(['hs', 'xy', 'rgb', 'rgbw', 'rgbww']);
 interface HaState {
   entity_id: string;
   state: string;
-  attributes?: { friendly_name?: string; supported_color_modes?: string[]; device_class?: string };
+  attributes?: { friendly_name?: string; supported_color_modes?: string[]; device_class?: string; entity_id?: unknown };
 }
 
 /** Where an entity is in Home Assistant: its area, its device and the integration it comes from. */
@@ -83,6 +83,7 @@ function entityOf(s: HaState, place: Place = NOWHERE): HaEntity {
     dimmable: modes.some((m) => m !== 'onoff'),
     temp: modes.some((m) => m === 'color_temp' || COLOR_MODES.has(m)),
     outlet: s.attributes?.device_class === 'outlet',
+    ...(Array.isArray(s.attributes?.entity_id) ? { group: true } : {}),
     ...place
   };
 }
@@ -165,7 +166,8 @@ export class HomeAssistant {
     const lights = parse(KEY.lights, [] as string[], Array.isArray).filter((e) => typeof e === 'string' && isSwitchable(e));
     const disabled = parse(KEY.disabled, [] as string[], Array.isArray).filter((e) => lights.includes(e));
     const white = cleanWhite(parse<unknown>(KEY.white, null, (v): v is unknown => true));
-    return { url: this.db.getSetting(KEY.url) || '', plugs, lights, disabled, white };
+    const power = this.db.getSetting(KEY.power) || '';
+    return { url: this.db.getSetting(KEY.url) || '', plugs, lights, disabled, white, power: isSwitchable(power) ? power : '' };
   }
 
   hasToken(): boolean {
@@ -185,6 +187,7 @@ export class HomeAssistant {
     this.db.setSetting(KEY.lights, JSON.stringify(lights));
     this.db.setSetting(KEY.disabled, JSON.stringify([...new Set(s.disabled)].filter((id) => lights.includes(id))));
     this.db.setSetting(KEY.white, JSON.stringify(cleanWhite(s.white)));
+    this.db.setSetting(KEY.power, isSwitchable(s.power) ? s.power : '');
     if (token !== undefined) this.db.setSetting(KEY.token, token ?? '');
     this.cache = null;
     // A new address or token: a new connection.

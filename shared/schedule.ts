@@ -213,7 +213,8 @@ function timeOn(t: ScheduleTime, s: Place, y: number, m: number, d: number): num
   }
   if (s.latitude == null || s.longitude == null) return null;
   const sun = sunTimes(wallTime(s.timeZone, y, m, d, 12, 0), s.latitude, s.longitude)[t.at];
-  return sun == null ? null : sun + t.offset * 60_000;
+  // Whole ms: the time a schedule acted is kept as an ISO date, which has no fractions of one.
+  return sun == null ? null : Math.round(sun) + t.offset * 60_000;
 }
 
 const label = (p: SchedulePeriod, t: ScheduleTime) => `${p.name || 'Schedule'}, ${t.at === 'time' ? `at ${t.time}` : describeTime(t)}`;

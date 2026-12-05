@@ -16,6 +16,11 @@ export interface SchedulerOptions {
   afterOff?: () => void;
   /** True while someone uses the lights: a game plays, a turn runs, someone waits in line. */
   busy?: () => boolean;
+  /**
+   * True while something else switches the lights on and off (Home Assistant, see
+   * HaSettings.power): the schedule rests. Its times pass without acting, and there is no night.
+   */
+  paused?: () => boolean;
   now?: () => number;
 }
 
@@ -36,6 +41,9 @@ export interface SchedulerOptions {
  * In between (the night), a visitor's scene, color or game wakes the lights (`wake`): the ones
  * the schedule switched off come on again, and go off again after the schedule's idle minutes
  * with nobody using them. An admin's switch of all the lights ends the night: it holds.
+ *
+ * It rests while Home Assistant controls the power (`paused`): its times pass without acting,
+ * so it starts again at its next time once the site has the power back.
  */
 export class LightScheduler {
   private timer: NodeJS.Timeout | null = null;
@@ -61,6 +69,11 @@ export class LightScheduler {
 
   private now() {
     return this.opts.now?.() ?? Date.now();
+  }
+
+  /** True while the schedule rests (see SchedulerOptions.paused). */
+  paused(): boolean {
+    return this.opts.paused?.() ?? false;
   }
 
   get(): LightSchedule {
@@ -89,6 +102,7 @@ export class LightScheduler {
 
   /** When the schedule switches the lights on next (ISO), or null. */
   nextOnAt(): string | null {
+    if (this.paused()) return null;
     const e = nextEvent(this.get(), this.now(), 'on');
     return e ? new Date(e.at).toISOString() : null;
   }
@@ -124,7 +138,7 @@ export class LightScheduler {
 
   /** True between the schedule's periods (from an off to the next on), unless an admin switched the lights since. */
   night(): boolean {
-    return scheduleRuns(this.get()) && this.db.getSetting(KEY.scheduleNight) === '1';
+    return !this.paused() && scheduleRuns(this.get()) && this.db.getSetting(KEY.scheduleNight) === '1';
   }
 
   /** True when the lights are off for the night, and a visitor's scene, color or game would wake them. */
@@ -232,7 +246,11 @@ export class LightScheduler {
     const mark = Date.parse(this.db.getSetting(KEY.scheduleApplied) ?? '');
     if (last && !(mark >= last.at)) {
       this.db.setSetting(KEY.scheduleApplied, new Date(last.at).toISOString());
-      await this.apply(last, !Number.isFinite(mark));
+      if (!this.paused()) await this.apply(last, !Number.isFinite(mark));
+    }
+    if (this.paused()) {
+      this.setNight(false);
+      this.disarmIdle();
     }
     // A timer at most an hour long: the clock may change (summer time, the server's clock set).
     const next = nextEvent(s, now);

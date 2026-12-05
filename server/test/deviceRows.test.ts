@@ -18,6 +18,7 @@ const device = (id: string, over: Partial<DeviceWithStatus> = {}): DeviceWithSta
 const entity = (id: string, over: Partial<HaEntity> = {}): HaEntity => ({ id, name: id, state: 'on', color: true, dimmable: true, temp: true, outlet: false, area: '', device: '', integration: 'zha', ...over });
 const view = (entities: HaEntity[], lights: string[], disabled: string[] = []): HaView => ({
   url: 'http://ha',
+  power: '',
   hasToken: true,
   plugs: {},
   white: DEFAULT_WHITE,

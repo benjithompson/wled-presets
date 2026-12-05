@@ -147,17 +147,27 @@ afterAll(async () => {
   await Promise.all(mocks.map((m) => m.close()));
 });
 
+describe('schedule times at sunrise and sunset', () => {
+  it('are whole milliseconds, so a time that acted is not taken as new again an hour later', () => {
+    const s = evening(NY, { on: { at: 'sunset', offset: -65, time: '17:00' } });
+    const events = scheduleEvents(s, at('2026-11-20T00:00:00Z'), at('2026-11-27T00:00:00Z'));
+    expect(events.length).toBeGreaterThan(5);
+    for (const e of events) expect(Date.parse(new Date(e.at).toISOString())).toBe(e.at);
+  });
+});
+
 describe('scheduler', () => {
   let clock = 0;
   let ended = 0;
   let busy = false;
+  let paused = false;
   let t: Awaited<ReturnType<typeof setup>>;
 
   async function setup() {
     const db = openDatabase(':memory:');
     const bus = new Bus();
     const lights = new Lights(db, bus);
-    const schedule = new LightScheduler(db, lights, bus, { now: () => clock, afterOff: () => ended++, busy: () => busy });
+    const schedule = new LightScheduler(db, lights, bus, { now: () => clock, afterOff: () => ended++, busy: () => busy, paused: () => paused });
     lights.lightsOnAt = () => schedule.nextOnAt();
     lights.nightWake = () => ({ wake: schedule.canWake(), idleMinutes: schedule.idleMinutes() });
     const config = { ...loadConfig({}), webDir: '/nonexistent', databasePath: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'wled-test-')), 'db.sqlite') };
@@ -188,6 +198,7 @@ describe('scheduler', () => {
     clock = at('2026-11-25T23:00:00Z'); // 18:00 in New York: after sunset, so the lights are on
     ended = 0;
     busy = false;
+    paused = false;
     t = await setup();
     expect((await t.call('POST', '/api/auth/login', { username: 'admin', password: 'correct horse battery' })).status).toBe(200);
     ids = [];
@@ -230,6 +241,24 @@ describe('scheduler', () => {
     expect(t.lights.allOff()).toBe(false);
     expect(mocks.every((m) => m.state.on === true)).toBe(true);
     expect((await t.call('GET', '/api/state')).json.lightsOnAt).toBeNull();
+  });
+
+  it('rests while home assistant controls the power: its times pass, and it starts again at the next one', async () => {
+    await t.call('PUT', '/api/admin/lights/schedule', NY);
+    paused = true;
+    clock = at('2026-11-26T04:00:30Z'); // just after 23:00
+    await t.schedule.check();
+    expect(t.lights.allOff()).toBe(false);
+    expect(t.schedule.night()).toBe(false);
+    expect(t.schedule.nextOnAt()).toBeNull();
+    // Back with the site: the 23:00 that passed does not act late; the next on does.
+    paused = false;
+    clock = at('2026-11-26T05:00:00Z');
+    await t.schedule.check();
+    expect(t.lights.allOff()).toBe(false);
+    clock = at('2026-11-27T04:00:30Z');
+    await t.schedule.check();
+    expect(t.lights.allOff()).toBe(true);
   });
 
   it('switches on again for a morning, and off at sunrise', async () => {
