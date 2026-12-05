@@ -312,17 +312,13 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
         payment: [],
         displayCapture: []
       },
-      // The app is usually served over plain HTTP on a LAN.
+      // No HSTS from the app: HTTPS ends at the proxy in front, and the proxy sends that header
+      // (Nginx Proxy Manager: "HSTS Enabled"). A second one from here would make browsers keep
+      // the first of the two, the app's. On the plain-HTTP LAN address a browser ignores it anyway.
       strictTransportSecurity: false,
       crossOriginEmbedderPolicy: false
     })
   );
-  // Over HTTPS (at the proxy in front), the browser keeps to HTTPS for this name from then on. A
-  // plain-HTTP address on the home network gets no such header (a browser ignores it there anyway).
-  app.use('*', async (c, next) => {
-    await next();
-    if (viaHttps(c)) c.header('Strict-Transport-Security', 'max-age=15552000');
-  });
   app.use('/api/*', async (c, next) => {
     await next();
     if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store');

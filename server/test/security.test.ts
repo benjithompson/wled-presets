@@ -300,9 +300,9 @@ describe('app hardening', () => {
     expect((await req('POST', '/api/line/leave', undefined, { origin: 'https://lights.example.com' })).status).toBe(200);
   });
 
-  it('tells a browser that came over HTTPS to keep to it', async () => {
+  it('leaves HSTS to the proxy that serves HTTPS, so browsers get only the proxy header', async () => {
     const { req } = await setup();
-    expect((await req('GET', '/api/health', undefined, { 'x-forwarded-proto': 'https' })).res.headers.get('strict-transport-security')).toMatch(/max-age=\d+/);
+    expect((await req('GET', '/api/health', undefined, { 'x-forwarded-proto': 'https' })).res.headers.get('strict-transport-security')).toBeNull();
     expect((await req('GET', '/api/health')).res.headers.get('strict-transport-security')).toBeNull();
   });
 
