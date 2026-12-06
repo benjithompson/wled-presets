@@ -7,9 +7,9 @@
 import { useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { deviceLed, litFloor, shapePlaces, treeSize, validMarks, type Fixture, type Offset3, type ShapeMark } from '../../../../shared/layout.ts';
-import { Button } from '../../components/ui.tsx';
 import { cn } from '../../lib/utils.ts';
-import { PropAdvanced, PropButton, PropNote, PropNumber, PropRow } from './props.tsx';
+import { LedWheel } from './LedWheel.tsx';
+import { PropButton, PropNote, PropNumber } from './props.tsx';
 
 /** Degrees in (-180, 180]. */
 export const wrapDeg = (d: number) => {
@@ -101,7 +101,6 @@ export function ShapeWizard({
   onSet,
   onStrand,
   onMarks,
-  onStop,
   phone = false
 }: {
   f: Fixture;
@@ -119,14 +118,13 @@ export function ShapeWizard({
   onSet: (led: number) => void;
   onStrand: (dir: 1 | -1) => void;
   onMarks: (marks: ShapeMark[] | undefined) => void;
-  onStop: () => void;
   /**
-   * A phone: the blinking LED stays on top and the rest is in tabs (mark it, move it, the marks),
-   * so the panel stays short and the tree shows above it. The help is folded away and the keys are left out.
+   * A phone: what is used most (the LED, the steps, where it is) stays on top, and the rest is in
+   * tabs (move it, the marks, the help). The keys are left out.
    */
   phone?: boolean;
 }) {
-  const [tab, setTab] = useState<'mark' | 'move' | 'marks'>('mark');
+  const [tab, setTab] = useState<'move' | 'marks' | 'help'>('marks');
   const n = Math.max(1, Math.floor(f.pixels));
   const wave = f.pattern === 'wave';
   const facing = f.facing ?? 0;
@@ -155,7 +153,14 @@ export function ShapeWizard({
     ]
       .filter(Boolean)
       .join(', ');
-  const pad = 'grid h-8 pointer-coarse:h-12 place-items-center rounded-md bg-stone-100 text-stone-700 transition hover:bg-stone-200 active:scale-95 disabled:opacity-40 dark:bg-stone-800 dark:text-stone-200 dark:hover:bg-stone-700 [&_svg]:size-4';
+  /** The big buttons used most: the steps along the string and where the LED is. */
+  const big =
+    'grid h-10 min-w-0 place-items-center rounded-lg font-medium transition select-none pointer-coarse:h-12 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-4';
+  const grey = 'bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700';
+  const plain = cn(grey, 'text-stone-800 dark:text-stone-100');
+  const pad = cn(big, plain, 'px-1 text-sm');
+  /** A button with words in it. */
+  const wordy = cn(big, plain, 'px-2 text-xs');
   const nudge = (m: ShapeMark, dir: 1 | -1) => onMarks(raiseMark(f, m.led, dir * du));
   const remove = (m: ShapeMark) => {
     const rest = marks.filter((x) => x.led !== m.led);
@@ -166,6 +171,7 @@ export function ShapeWizard({
   const before = marks.filter((m) => m.led < led).at(-1);
   const dev = deviceLed(f, led);
   const strand = perStrand ? { at: Math.floor(dev / perStrand) + 1, bulb: (dev % perStrand) + 1, of: ledCount ? Math.ceil(ledCount / perStrand) : null } : null;
+  const markedLeds = new Set(marks.map((m) => m.led));
   const steps: [number, string][] = [
     [-10, '−10'],
     [-1, '−1'],
@@ -174,92 +180,76 @@ export function ShapeWizard({
   ];
   const on = (a: number) => here != null && Math.abs(wrapDeg(street(here) - a)) < 0.5;
   const wayButton = (a: number, label: string, key?: string) => (
-    <PropButton key={a} onClick={() => mark(a)} title={`LED ${dev} is at the ${label.toLowerCase()} of the tree, as seen from the street${key ? ` (${key})` : ''}`}>
-      <span className={cn('w-full text-center', on(a) && 'font-semibold text-amber-600 dark:text-amber-400')}>{label}</span>
-    </PropButton>
+    <button
+      key={a}
+      type="button"
+      aria-pressed={on(a)}
+      onClick={() => mark(a)}
+      title={`LED ${dev} is at the ${label.toLowerCase()} of the tree, as seen from the street${key && !phone ? ` (${key})` : ''}`}
+      className={cn(big, 'px-1 text-sm', on(a) ? 'bg-amber-500 text-white dark:text-stone-950' : plain)}
+    >
+      <span className="truncate">{label}</span>
+    </button>
   );
-  const intro = (
-      <p className="text-xs text-stone-600 dark:text-stone-400">
-        {wave
-          ? 'Move the blinking red LED along the string. Mark its first LED, each LED where the string turns at the left or the right side of the tree, and its last LED. Each row is as wide as its LEDs go (fewer LEDs: a narrower row), and the rows sit evenly apart up the tree: set the tree’s width and height after, or a turn’s height here.'
-          : 'Move the blinking red LED along the string. Mark where it starts and ends, and each LED where it passes the front, the right, the back or the left of the tree (as seen from the street). Then set how high each mark is. The pattern, bent to go through the marks, places the LEDs in between.'}
-      </p>
-  );
-  const ledCountNote = ledCount ? (
-    <p className="text-[11px] text-stone-500 tabular-nums">
-      {device ?? 'The device'} has {ledCount} LEDs in WLED (0–{ledCount - 1}).
-    </p>
-  ) : null;
-  const stepButtons = steps.map(([d, label]) => (
-    <PropButton key={d} tight={phone} onClick={() => onSet(led + d)} disabled={d < 0 ? led <= 0 : led >= n - 1} title={`${d < 0 ? 'Back toward the start' : 'On toward the end'} by ${Math.abs(d)}`}>
-      <span className="w-full text-center tabular-nums">{label}</span>
-    </PropButton>
-  ));
-  const startButton = (
-    <PropButton tight={phone} onClick={() => onSet(0)} disabled={led === 0} title="The first LED of the tree (Home)">
-      <span className="w-full text-center">Start</span>
-    </PropButton>
-  );
-  const endButton = (
-    <PropButton tight={phone} onClick={() => onSet(n - 1)} disabled={led === n - 1} title="The last LED of the tree (End)">
-      <span className="w-full text-center">End</span>
-    </PropButton>
-  );
+  const heading = (text: string) => <div className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase">{text}</div>;
+
+  /** The blinking LED: which it is, the wheel, and the steps along the string. */
   const ledBlock = (
-    <>
-      <div className="flex items-center justify-between gap-2 rounded-md bg-stone-100 px-2.5 py-2 dark:bg-stone-800">
-        <span className="text-lg font-semibold text-red-600 tabular-nums dark:text-red-400">LED {dev}</span>
-        <span className="text-right text-[11px] text-stone-500 tabular-nums">
-          {strand ? (
-            <>
-              strand {strand.at}
-              {strand.of ? ` of ${strand.of}` : ''}, bulb {strand.bulb} of {perStrand}
-              <br />
-            </>
-          ) : null}
-          {led === 0 ? 'the start' : led === n - 1 ? 'the end' : before ? `${led - before.led} LEDs after the last mark` : `${led} LEDs after the start`}
-        </span>
-      </div>
-      {phone ? null : ledCountNote}
-      {phone ? (
-        // One row on a phone: the first LED, the steps back and on, the last LED.
-        <div className="grid grid-cols-6 gap-1">
-          {startButton}
-          {stepButtons}
-          {endButton}
+    <div className="space-y-2">
+      <div className="flex items-end justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-2xl leading-none font-semibold text-red-600 tabular-nums dark:text-red-400">LED {dev}</div>
+          <div className="mt-1 truncate text-[11px] text-stone-500 tabular-nums">
+            {led === 0 ? 'The start' : led === n - 1 ? 'The end' : before ? `${led - before.led} LEDs after the last mark` : `${led} LEDs after the start`}
+            {strand ? ` · strand ${strand.at}${strand.of ? ` of ${strand.of}` : ''}, bulb ${strand.bulb} of ${perStrand}` : ''}
+          </div>
         </div>
-      ) : (
-        <div className="grid grid-cols-4 gap-1">{stepButtons}</div>
-      )}
-      <div className={cn('flex flex-wrap gap-1', phone && !perStrand && 'hidden')}>
-        {phone ? null : startButton}
-        {perStrand ? (
-          <>
-            <PropButton onClick={() => onStrand(-1)} title="To the first bulb of this strand, or of the one before (Page Up)">
-              <ChevronLeft /> Strand
-            </PropButton>
-            <PropButton onClick={() => onStrand(1)} title="To the first bulb of the next strand (Page Down)">
-              Strand <ChevronRight />
-            </PropButton>
-          </>
+        {here ? (
+          <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">Marked: {wayText(street(here))}</span>
         ) : null}
-        {phone ? null : endButton}
       </div>
-      <input
-        type="range"
-        aria-label="Blinking LED"
-        min={0}
-        max={n - 1}
-        step={1}
-        value={led}
-        onChange={(e) => onSet(Number(e.target.value))}
-        className="h-7 w-full cursor-pointer accent-red-600 pointer-coarse:h-11 dark:accent-red-400"
-      />
-    </>
+      <LedWheel value={led} count={n} onChange={onSet} label={(i) => String(deviceLed(f, i))} marked={markedLeds} spacing={phone ? 18 : 14} />
+      <div className="grid grid-cols-6 gap-1">
+        <button type="button" className={pad} onClick={() => onSet(0)} disabled={led === 0} title={`The first LED of the tree${phone ? '' : ' (Home)'}`}>
+          Start
+        </button>
+        {steps.map(([d, label]) => (
+          <button
+            key={d}
+            type="button"
+            className={cn(pad, 'tabular-nums')}
+            onClick={() => onSet(led + d)}
+            disabled={d < 0 ? led <= 0 : led >= n - 1}
+            title={`${d < 0 ? 'Back toward the start' : 'On toward the end'} by ${Math.abs(d)}`}
+          >
+            {label}
+          </button>
+        ))}
+        <button type="button" className={pad} onClick={() => onSet(n - 1)} disabled={led === n - 1} title={`The last LED of the tree${phone ? '' : ' (End)'}`}>
+          End
+        </button>
+      </div>
+      {perStrand ? (
+        <div className="grid grid-cols-2 gap-1">
+          <button type="button" className={pad} onClick={() => onStrand(-1)} title="To the first bulb of this strand, or of the one before (Page Up)">
+            <span className="flex items-center gap-1">
+              <ChevronLeft /> Strand
+            </span>
+          </button>
+          <button type="button" className={pad} onClick={() => onStrand(1)} title="To the first bulb of the next strand (Page Down)">
+            <span className="flex items-center gap-1">
+              Strand <ChevronRight />
+            </span>
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
+
+  /** Where the LED is on the tree, right under the steps: the two are used most. */
   const markBlock = (
-    <>
-      <div className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase">Where is it on the tree?</div>
+    <div className="space-y-2">
+      {heading('Where is it on the tree?')}
       {wave ? (
         <div className="grid grid-cols-3 gap-1">
           {wayButton(-90, 'Left', 'L')}
@@ -273,7 +263,11 @@ export function ShapeWizard({
           {wayButton(180, 'Back', 'B')}
           {end ? wayButton(135, 'Back right') : <span />}
           {wayButton(-90, 'Left', 'L')}
-          <span className="grid place-items-center text-[10px] text-stone-400">from above</span>
+          <span className="grid place-items-center text-center text-[10px] leading-tight text-stone-400">
+            seen from
+            <br />
+            above
+          </span>
           {wayButton(90, 'Right', 'R')}
           {end ? wayButton(-45, 'Front left') : <span />}
           {wayButton(0, 'Front', 'F')}
@@ -281,8 +275,44 @@ export function ShapeWizard({
         </div>
       )}
       {here ? (
-        <div className="space-y-1 rounded-md bg-amber-50 px-2 py-1.5 dark:bg-amber-950/40">
-          <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">Marked: {wayText(street(here))}</div>
+        <div className="space-y-2 rounded-lg bg-amber-50 p-2 dark:bg-amber-950/40">
+          <div className="flex items-center gap-1.5">
+            <span
+              className="text-xs font-semibold text-amber-700 dark:text-amber-300"
+              title={
+                wave
+                  ? 'How high this turn is, above the base of the tree. Not set: the rows sit evenly apart up the tree (change the tree’s height to stretch them). − and + (or [ and ]) set it.'
+                  : 'How high this LED is, above the base of the tree. − and + (or [ and ]) pull the string down or up.'
+              }
+            >
+              Height
+            </span>
+            <button type="button" className={cn(pad, 'w-11 pointer-coarse:w-12')} onClick={() => nudge(here, -1)} disabled={heightOf(here) <= 0} title="Lower ([)" aria-label="Lower">
+              <Minus />
+            </button>
+            <span className="min-w-16 text-center text-sm tabular-nums">
+              {heightText(heightOf(here))}
+              {here.height == null ? <span className="text-xs text-stone-500"> auto</span> : null}
+            </span>
+            <button type="button" className={cn(pad, 'w-11 pointer-coarse:w-12')} onClick={() => nudge(here, 1)} disabled={heightOf(here) >= 1} title="Higher (])" aria-label="Higher">
+              <Plus />
+            </button>
+            {wave && here.height != null ? (
+              <button type="button" className={wordy} onClick={() => onMarks(setMark(f, { ...here, height: undefined }))} title="The rows evenly apart up the tree again">
+                Auto
+              </button>
+            ) : null}
+            <span className="flex-1" />
+            <button
+              type="button"
+              className={cn(big, grey, 'w-11 text-red-600 pointer-coarse:w-12 dark:text-red-400')}
+              onClick={() => remove(here)}
+              title="Remove the mark: this LED goes back to where the pattern puts it (Delete)"
+              aria-label="Remove mark"
+            >
+              <Trash2 />
+            </button>
+          </div>
           {end || wave ? (
             <PropNumber
               label="Round"
@@ -296,51 +326,21 @@ export function ShapeWizard({
               onChange={(a) => mark(a)}
             />
           ) : null}
-          <PropRow
-            label="Height"
-            hint={
-              wave
-                ? 'How high this turn is, above the base of the tree. Not set: the rows sit evenly apart up the tree (change the tree’s height to stretch them). − and + (or [ and ]) set it.'
-                : 'How high this LED is, above the base of the tree. − and + (or [ and ]) pull the string down or up.'
-            }
-          >
-            <div className="flex items-center gap-1">
-              <PropButton onClick={() => nudge(here, -1)} disabled={heightOf(here) <= 0} title="Lower ([)">
-                <Minus />
-              </PropButton>
-              <span className="min-w-16 text-center text-xs tabular-nums">
-                {heightText(heightOf(here))}
-                {here.height == null ? ' (auto)' : ''}
-              </span>
-              <PropButton onClick={() => nudge(here, 1)} disabled={heightOf(here) >= 1} title="Higher (])">
-                <Plus />
-              </PropButton>
-              {wave && here.height != null ? (
-                <PropButton onClick={() => onMarks(setMark(f, { ...here, height: undefined }))} title="The rows evenly apart up the tree again">
-                  Auto
-                </PropButton>
-              ) : null}
-            </div>
-          </PropRow>
-          <PropRow label="">
-            <PropButton onClick={() => remove(here)} title="This LED goes back to where the pattern puts it (Delete)">
-              <Trash2 /> Remove mark
-            </PropButton>
-          </PropRow>
         </div>
       ) : (
         <PropNote>
           The drawing has it {wayText(wrapDeg(place.angle + facing)).toLowerCase()}, {heightText(place.height)} up. Mark it where you really see it.
         </PropNote>
       )}
-    </>
+    </div>
   );
+
   const moveBlock = (
-    <>
-      <div className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase">Move it</div>
+    <div className="space-y-2">
+      {phone ? null : heading('Move it')}
       <div className="flex items-start gap-2">
         {/* As seen from the street: left, right, up, down; then nearer or farther. */}
-        <div className="grid w-32 shrink-0 grid-cols-3 gap-1">
+        <div className="grid w-36 shrink-0 grid-cols-3 gap-1">
           <span />
           <button type="button" className={pad} onClick={() => move(0, 1, 0)} title="Up (Alt+↑)" aria-label="Up">
             <ArrowUp />
@@ -362,10 +362,10 @@ export function ShapeWizard({
           <span />
         </div>
         <div className="grid flex-1 gap-1">
-          <button type="button" className={cn(pad, 'px-2 text-xs')} onClick={() => move(0, 0, 1)} title="Toward the street (Alt+Page Down)">
+          <button type="button" className={wordy} onClick={() => move(0, 0, 1)} title="Toward the street (Alt+Page Down)">
             Toward the street
           </button>
-          <button type="button" className={cn(pad, 'px-2 text-xs')} onClick={() => move(0, 0, -1)} title="Toward the house (Alt+Page Up)">
+          <button type="button" className={wordy} onClick={() => move(0, 0, -1)} title="Toward the house (Alt+Page Up)">
             Toward the house
           </button>
         </div>
@@ -374,61 +374,80 @@ export function ShapeWizard({
         {moved ? `Moved ${movedText(moved)} from the shape. ` : ''}Each press moves it {lenText(stepLu)}; the LEDs between it and the marks on either side move along. A move marks the LED where it is,
         if it has no mark yet.
       </p>
-    </>
+    </div>
   );
-  const marksBlock = marks.length ? (
-        <div className="space-y-0.5">
-          <div className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase">Marks ({marks.length})</div>
-          <div className={cn('overflow-y-auto', !phone && 'max-h-48')}>
-            {marks.map((m) => (
-              <div key={m.led} className={cn('flex items-center gap-1 rounded px-1 text-xs tabular-nums pointer-coarse:text-sm', m.led === led && 'bg-red-50 dark:bg-red-950/40')}>
-                <button type="button" className="min-w-0 flex-1 truncate py-0.5 text-left hover:underline pointer-coarse:py-3" onClick={() => onSet(m.led)} title="Blink this LED">
-                  LED {deviceLed(f, m.led)} · {wayText(street(m))} · {heightText(heightOf(m))}
-                  {m.offset ? ' · moved' : ''}
-                </button>
-                <button type="button" className="grid size-6 place-items-center rounded pointer-coarse:size-11 hover:bg-stone-200 dark:hover:bg-stone-700 [&_svg]:size-3.5" onClick={() => nudge(m, -1)} aria-label="Lower" title="Lower">
-                  <Minus />
-                </button>
-                <button type="button" className="grid size-6 place-items-center rounded pointer-coarse:size-11 hover:bg-stone-200 dark:hover:bg-stone-700 [&_svg]:size-3.5" onClick={() => nudge(m, 1)} aria-label="Higher" title="Higher">
-                  <Plus />
-                </button>
-                <button type="button" className="grid size-6 place-items-center rounded pointer-coarse:size-11 hover:bg-stone-200 dark:hover:bg-stone-700 [&_svg]:size-3.5" onClick={() => remove(m)} aria-label="Remove" title="Remove this mark">
-                  <X />
-                </button>
-              </div>
-            ))}
-          </div>
+
+  const iconBtn = 'grid size-8 shrink-0 place-items-center rounded-md pointer-coarse:size-11 hover:bg-stone-200 dark:hover:bg-stone-700 [&_svg]:size-4';
+  const marksBlock = (
+    <div className="space-y-1">
+      {phone ? null : heading(`Marks (${marks.length})`)}
+      {marks.length ? (
+        <div>
+          {marks.map((m) => (
+            <div key={m.led} className={cn('flex items-center gap-1 rounded-md px-1 text-xs tabular-nums pointer-coarse:text-sm', m.led === led && 'bg-red-50 dark:bg-red-950/40')}>
+              <button type="button" className="min-w-0 flex-1 truncate py-1.5 text-left hover:underline pointer-coarse:py-3" onClick={() => onSet(m.led)} title="Blink this LED">
+                LED {deviceLed(f, m.led)} · {wayText(street(m))} · {heightText(heightOf(m))}
+                {m.offset ? ' · moved' : ''}
+              </button>
+              <button type="button" className={iconBtn} onClick={() => nudge(m, -1)} aria-label="Lower" title="Lower">
+                <Minus />
+              </button>
+              <button type="button" className={iconBtn} onClick={() => nudge(m, 1)} aria-label="Higher" title="Higher">
+                <Plus />
+              </button>
+              <button type="button" className={iconBtn} onClick={() => remove(m)} aria-label="Remove" title="Remove this mark">
+                <X />
+              </button>
+            </div>
+          ))}
         </div>
-  ) : null;
-  const keys = (
-      <PropNote>
-        Arrow keys move the LED (Shift: 10 at a time{perStrand ? '; Page Up and Page Down: a strand' : ''}; Home, End). {wave ? 'L, F, R' : 'F, R, B, L'} mark it; [ and ] lower or raise its
-        mark on the shape; Alt and the arrows (Page Up, Page Down: nearer the house or the street) move it; Delete removes it; Esc stops.
-      </PropNote>
-  );
-  const footer = (
-      <div className="flex items-center gap-1">
+      ) : (
+        <PropNote>No marks yet. Mark the blinking LED where you see it on the tree.</PropNote>
+      )}
+      <div className="pt-1">
         <PropButton onClick={() => onMarks(undefined)} disabled={!marks.length} danger title="Every LED goes back to where the pattern puts it">
           <Trash2 /> Clear marks
         </PropButton>
-        <span className="flex-1" />
-        <Button size="sm" variant="primary" onClick={onStop} className="pointer-coarse:h-11 pointer-coarse:px-5">
-          Done
-        </Button>
       </div>
+    </div>
   );
+
+  const helpBlock = (
+    <div className="space-y-2">
+      {phone ? null : heading('How it works')}
+      <p className="text-xs text-stone-600 dark:text-stone-400">
+        {wave
+          ? 'Move the blinking red LED along the string. Mark its first LED, each LED where the string turns at the left or the right side of the tree, and its last LED. Each row is as wide as its LEDs go (fewer LEDs: a narrower row), and the rows sit evenly apart up the tree: set the tree’s width and height after, or a turn’s height here.'
+          : 'Move the blinking red LED along the string. Mark where it starts and ends, and each LED where it passes the front, the right, the back or the left of the tree (as seen from the street). Then set how high each mark is. The pattern, bent to go through the marks, places the LEDs in between.'}
+      </p>
+      <PropNote>Drag the wheel sideways to move the LED, or flick it to spin; a tap on it does nothing, so scrolling past it is safe.</PropNote>
+      {ledCount ? (
+        <PropNote>
+          {device ?? 'The device'} has {ledCount} LEDs in WLED (0–{ledCount - 1}).
+        </PropNote>
+      ) : null}
+      {phone ? null : (
+        <PropNote>
+          Arrow keys move the LED (Shift: 10 at a time{perStrand ? '; Page Up and Page Down: a strand' : ''}; Home, End). {wave ? 'L, F, R' : 'F, R, B, L'} mark it; [ and ] lower or raise its
+          mark on the shape; Alt and the arrows (Page Up, Page Down: nearer the house or the street) move it; Delete removes it; Esc or Enter: done.
+        </PropNote>
+      )}
+    </div>
+  );
+
   const lightsNote = lights ? <PropNote tone="red">{lights}</PropNote> : null;
   if (phone) {
-    const tabs: ['mark' | 'move' | 'marks', string][] = [
-      ['mark', 'Mark it'],
+    const tabs: ['move' | 'marks' | 'help', string][] = [
+      ['marks', `Marks${marks.length ? ` (${marks.length})` : ''}`],
       ['move', 'Move it'],
-      ['marks', `Marks${marks.length ? ` (${marks.length})` : ''}`]
+      ['help', 'Help']
     ];
     return (
-      <>
+      <div className="space-y-3">
         {lightsNote}
         {ledBlock}
-        <div role="tablist" aria-label="Shape to the lights" className="grid grid-cols-3 gap-0.5 rounded-md bg-stone-100 p-0.5 dark:bg-stone-800">
+        {markBlock}
+        <div role="tablist" aria-label="More" className="grid grid-cols-3 gap-0.5 rounded-lg bg-stone-100 p-0.5 dark:bg-stone-800">
           {tabs.map(([k, label]) => (
             <button
               key={k}
@@ -437,7 +456,7 @@ export function ShapeWizard({
               aria-selected={tab === k}
               onClick={() => setTab(k)}
               className={cn(
-                'h-11 truncate rounded px-1.5 text-sm font-medium transition',
+                'h-10 truncate rounded-md px-1.5 text-sm font-medium transition',
                 tab === k ? 'bg-white text-stone-950 shadow-sm dark:bg-stone-600 dark:text-white' : 'text-stone-600 dark:text-stone-300'
               )}
             >
@@ -445,25 +464,18 @@ export function ShapeWizard({
             </button>
           ))}
         </div>
-        {tab === 'mark' ? markBlock : tab === 'move' ? moveBlock : (marksBlock ?? <PropNote>No marks yet. Mark the blinking LED where you see it on the tree (Mark it).</PropNote>)}
-        {footer}
-        <PropAdvanced id="shape-help" label="How it works">
-          {intro}
-          {ledCountNote}
-        </PropAdvanced>
-      </>
+        {tab === 'move' ? moveBlock : tab === 'marks' ? marksBlock : helpBlock}
+      </div>
     );
   }
   return (
-    <>
-      {intro}
+    <div className="space-y-4">
+      {lightsNote}
       {ledBlock}
       {markBlock}
       {moveBlock}
       {marksBlock}
-      {lightsNote}
-      {keys}
-      {footer}
-    </>
+      {helpBlock}
+    </div>
   );
 }
