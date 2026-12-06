@@ -864,6 +864,10 @@ export function LayoutPage() {
   useEffect(() => {
     if (shaping && !shapeSel) setShaping(null);
   }, [shaping, shapeSel]);
+  /** Shape to the lights fills the screen: one view of the tree, and the wizard. */
+  const shapeFull = !!(shapeSel && probe);
+  /** The view the full-screen Shape to the lights shows. */
+  const [shapeView, setShapeView] = useState<ViewName>('3d');
   // An object's check ends when no object is selected; another selected object takes it over.
   useEffect(() => {
     if (!selected && (check?.kind === 'picture' || check?.kind === 'chase')) setCheck(null);
@@ -1443,7 +1447,7 @@ export function LayoutPage() {
         setSpaceDown(true);
         return;
       }
-      if (mod || e.altKey) return;
+      if (mod) return;
       if (probe && shapeSel) {
         // Shape to the lights: arrows move the blinking LED, letters mark where it is.
         const step = e.shiftKey ? 10 : 1;
@@ -1469,6 +1473,7 @@ export function LayoutPage() {
         e.preventDefault();
         return;
       }
+      if (e.altKey) return;
       if (probe && matching) {
         // The wizard: arrows move the blinking LED along the line, Enter takes it.
         const step = e.shiftKey ? 10 : 1;
@@ -1677,6 +1682,11 @@ export function LayoutPage() {
     glideTo(next);
     setFocus3d((n) => ({ id: f.id, n: (n?.n ?? 0) + 1 }));
   }
+  // Shape to the lights zooms its view to the tree: when it starts, when the view is switched, and when the view changes size.
+  const shapeFrame = shapeFull && shapeSel ? `${shapeSel.id}:${shapeView}:${shapeView === '3d' ? '' : `${sizeOf(shapeView).w}x${sizeOf(shapeView).h}`}` : null;
+  useEffect(() => {
+    if (shapeFrame && shapeSel) frameSelection(shapeSel.id);
+  }, [shapeFrame]);
   /** + and −: zoom the view under the pointer (or every 2D view) about its middle. */
   function zoomViews(factor: number) {
     stopGlide();
@@ -1975,8 +1985,8 @@ export function LayoutPage() {
 
   function onPointerDown(e: RPointerEvent<SVGSVGElement>, side: ViewSide) {
     clearTimeout(frameTimer.current);
-    // Pan: the middle button, Space-drag, or the Hand tool.
-    if (e.button === 1 || (e.button === 0 && panMode)) {
+    // Pan: the middle button, Space-drag, or the Hand tool. In Shape to the lights, any drag pans: the view only shows the tree.
+    if (e.button === 1 || (e.button === 0 && (panMode || shapeFull))) {
       e.preventDefault();
       stopGlide();
       svgs.current[side]?.setPointerCapture(e.pointerId);
@@ -3268,6 +3278,55 @@ export function LayoutPage() {
     );
   };
 
+  /** A view's drawing, under its title bar. */
+  const viewBody = (v: ViewName) =>
+    v === '3d' ? (
+      <div className="relative min-h-0 flex-1">
+        <Suspense
+          fallback={
+            <div className="absolute inset-0 grid place-items-center bg-[#05070f]">
+              <Spinner />
+            </div>
+          }
+        >
+          <Scene3D
+            fill
+            layout={layout}
+            getFrame={getFrame}
+            selected={playing || probe || layoutCheck ? null : selected}
+            focus={focus3d}
+            viewOnly={shapeFull}
+            onSelect={(id, add) => {
+              if (shapeFull) return;
+              // The 3-D view does not draw: a click there with a drawing tool says where to draw, and keeps the tool.
+              if (isLineTool(tool) || tool === 'bush' || tool === 'tree' || tool === 'semicircle' || tool === 'bulb') {
+                return void toast('Draw new objects in the front or top view. The 3-D view selects and shows them.', { id: 'side-draw' });
+              }
+              setTool('select');
+              if (add) return void (id && toggleTarget(id));
+              choose(id);
+            }}
+          />
+        </Suspense>
+      </div>
+    ) : (
+      <PaneBody
+        onSize={(w, h) => setPaneSize((p) => (p[v]?.w === w && p[v]?.h === h ? p : { ...p, [v]: { w, h } }))}
+        onWheel={(e, r) => onWheel(v, e, r)}
+        onTouchFirst={onTouchFirst}
+        onPinchStart={() => onPinchStart(v)}
+        onPinch={(from, to) => onPinch(v, from, to)}
+        touchPans={shapeFull ? () => true : touchPans}
+        canHold={(x, y) => !shapeFull && fingerPick(v, x, y) != null}
+        onHold={(x, y) => (shapeFull ? null : onHold(v, x, y))}
+        onTap={(x, y) => !shapeFull && onTap(v, x, y)}
+        onPanStart={() => onTouchPanStart(v)}
+        onPan={(dx, dy) => onTouchPan(v, dx, dy)}
+      >
+        {renderView(v)}
+      </PaneBody>
+    );
+
   const single = shown.length === 1;
   const gridClass = single
     ? 'lg:grid-cols-1 lg:grid-rows-1'
@@ -3353,24 +3412,6 @@ export function LayoutPage() {
               onGo={(point) => matchGo(point)}
               onFound={matchFound}
               onStop={() => setMatch(null)}
-              phone={phone}
-            />
-          </PropSection>
-        ) : shapeSel && probe ? (
-          <PropSection key="shape" id="shape" title="Shape to the lights">
-            <ShapeWizard
-              f={shapeSel}
-              led={probe.offset}
-              perStrand={lightsOf(layout, shapeSel.lights)?.perStrand ?? null}
-              ledCount={ledCountOf(shapeSel)}
-              device={devices.find((d) => d.id === shapeSel.deviceId)?.name ?? null}
-              lights={!showOnLights ? 'Lights are off: turn them on in the toolbar to see the blinking LED.' : !inFront ? 'Paused while this window is not in front.' : previewDevices.length ? null : 'Waiting for the device to answer…'}
-              lenText={m.text}
-              stepLu={shapeStep(layout)}
-              onSet={setShapeLed}
-              onStrand={shapeStrand}
-              onMarks={(marks) => update(shapeSel.id, { marks })}
-              onStop={() => setShaping(null)}
               phone={phone}
             />
           </PropSection>
@@ -4162,6 +4203,92 @@ export function LayoutPage() {
     </BottomSheet>
   );
 
+  // Shape to the lights fills the screen: the tree in one view, and the wizard beside it (below it on a phone).
+  if (shapeFull && shapeSel && probe) {
+    const head = 'grid size-10 shrink-0 place-items-center rounded-lg transition hover:bg-stone-200 disabled:opacity-35 dark:hover:bg-stone-800 [&_svg]:size-5';
+    return (
+      <div className="touch-ui fixed inset-0 z-40 flex flex-col bg-stone-100 pt-[env(safe-area-inset-top,0px)] dark:bg-stone-950" role="dialog" aria-label={`Shape ${shapeSel.name} to the lights`}>
+        <div className="flex h-14 shrink-0 items-center gap-1 border-b border-stone-200 bg-stone-50 px-2 dark:border-stone-800 dark:bg-stone-900">
+          <div className="min-w-0 flex-1 px-1">
+            <p className="truncate text-sm font-semibold">{shapeSel.name}</p>
+            <p className="truncate text-[11px] text-stone-500">
+              Shape to the lights · {Math.floor(shapeSel.pixels)} LEDs{dirty ? ' · unsaved' : ''}
+            </p>
+          </div>
+          <button type="button" className={cn(head, 'text-stone-600 dark:text-stone-300')} onClick={undo} disabled={!history.canUndo} title="Undo (Ctrl/⌘+Z)" aria-label="Undo">
+            <Undo2 />
+          </button>
+          <button type="button" className={cn(head, 'text-stone-600 dark:text-stone-300')} onClick={redo} disabled={!history.canRedo} title="Redo (Ctrl/⌘+Shift+Z)" aria-label="Redo">
+            <Redo2 />
+          </button>
+          <button
+            type="button"
+            className={cn(head, showOnLights && previewDevices.length ? 'text-emerald-600 dark:text-emerald-400' : 'text-stone-600 dark:text-stone-300')}
+            onClick={toggleShow}
+            aria-pressed={showOnLights}
+            title={lightsTitle}
+            aria-label={showOnLights ? 'Lights on: turn them off' : 'Turn the lights on'}
+          >
+            {showOnLights ? <Lightbulb /> : <LightbulbOff />}
+          </button>
+          <Button size="sm" variant="ghost" onClick={save} disabled={!dirty || overlapCount > 0} loading={busy} title="Save the layout (Ctrl/⌘+S)" className="h-10 px-2.5">
+            <Save /> <span className="max-sm:sr-only">Save</span>
+          </Button>
+          <Button size="sm" variant="primary" onClick={() => setShaping(null)} title={phone ? undefined : 'Done (Esc)'} className="h-10 px-4">
+            Done
+          </Button>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row max-lg:landscape:flex-row">
+          <div className="relative flex h-[42dvh] shrink-0 flex-col bg-[#05070f] lg:h-auto lg:min-w-0 lg:flex-1 max-lg:landscape:h-auto max-lg:landscape:min-w-0 max-lg:landscape:flex-1">
+            {/* Which view, and back to the whole tree. */}
+            <div className="flex h-11 shrink-0 items-center gap-2 border-b border-white/10 bg-stone-900 px-1.5">
+              <div role="group" aria-label="View" className="inline-flex rounded-lg bg-white/10 p-0.5">
+                {(['front', 'top', 'side', '3d'] as ViewName[]).map((x) => (
+                  <button
+                    key={x}
+                    type="button"
+                    aria-pressed={x === shapeView}
+                    onClick={() => setShapeView(x)}
+                    className={cn('h-8 rounded-md px-3.5 text-xs font-semibold transition', x === shapeView ? 'bg-white text-stone-900 shadow-sm' : 'text-white/70 hover:bg-white/10 active:bg-white/15')}
+                  >
+                    {VIEW_LABELS[x]}
+                  </button>
+                ))}
+              </div>
+              <span className="flex-1" />
+              <button
+                type="button"
+                onClick={() => frameSelection(shapeSel.id)}
+                title="Zoom to the tree"
+                aria-label="Zoom to the tree"
+                className="grid size-9 place-items-center rounded-lg text-white/80 hover:bg-white/10 active:bg-white/15 [&_svg]:size-4"
+              >
+                <Scan />
+              </button>
+            </div>
+            {viewBody(shapeView)}
+          </div>
+          <aside className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-stone-200 bg-white p-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-sm lg:w-[26rem] lg:flex-none lg:border-l lg:p-4 dark:border-stone-800 dark:bg-stone-900 max-lg:landscape:w-[24rem] max-lg:landscape:flex-none">
+            <ShapeWizard
+              f={shapeSel}
+              led={probe.offset}
+              perStrand={lightsOf(layout, shapeSel.lights)?.perStrand ?? null}
+              ledCount={ledCountOf(shapeSel)}
+              device={devices.find((d) => d.id === shapeSel.deviceId)?.name ?? null}
+              lights={!showOnLights ? 'Lights are off: tap the bulb at the top to see the blinking LED on the tree.' : !inFront ? 'Paused while this window is not in front.' : previewDevices.length ? null : 'Waiting for the device to answer…'}
+              lenText={m.text}
+              stepLu={shapeStep(layout)}
+              onSet={setShapeLed}
+              onStrand={shapeStrand}
+              onMarks={(marks) => update(shapeSel.id, { marks })}
+              phone={phone}
+            />
+          </aside>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="touch-ui flex h-full flex-col bg-stone-100 dark:bg-stone-950">
       {phone ? (
@@ -4326,50 +4453,7 @@ export function LayoutPage() {
             {shown.map((v, i) => (
               <div key={v} className={cn('flex min-h-0 min-w-0 flex-col bg-[#05070f]', viewport.mode === 'three' && !single && i === 0 && 'lg:row-span-2')}>
                 {paneHeader(v)}
-                {v === '3d' ? (
-                  <div className="relative min-h-0 flex-1">
-                    <Suspense
-                      fallback={
-                        <div className="absolute inset-0 grid place-items-center bg-[#05070f]">
-                          <Spinner />
-                        </div>
-                      }
-                    >
-                      <Scene3D
-                        fill
-                        layout={layout}
-                        getFrame={getFrame}
-                        selected={playing || probe || layoutCheck ? null : selected}
-                        focus={focus3d}
-                        onSelect={(id, add) => {
-                          // The 3-D view does not draw: a click there with a drawing tool says where to draw, and keeps the tool.
-                          if (isLineTool(tool) || tool === 'bush' || tool === 'tree' || tool === 'semicircle' || tool === 'bulb') {
-                            return void toast('Draw new objects in the front or top view. The 3-D view selects and shows them.', { id: 'side-draw' });
-                          }
-                          setTool('select');
-                          if (add) return void (id && toggleTarget(id));
-                          choose(id);
-                        }}
-                      />
-                    </Suspense>
-                  </div>
-                ) : (
-                  <PaneBody
-                    onSize={(w, h) => setPaneSize((p) => (p[v]?.w === w && p[v]?.h === h ? p : { ...p, [v]: { w, h } }))}
-                    onWheel={(e, r) => onWheel(v, e, r)}
-                    onTouchFirst={onTouchFirst}
-                    onPinchStart={() => onPinchStart(v)}
-                    onPinch={(from, to) => onPinch(v, from, to)}
-                    touchPans={touchPans}
-                    canHold={(x, y) => fingerPick(v, x, y) != null}
-                    onHold={(x, y) => onHold(v, x, y)}
-                    onTap={(x, y) => onTap(v, x, y)}
-                    onPanStart={() => onTouchPanStart(v)}
-                    onPan={(dx, dy) => onTouchPan(v, dx, dy)}
-                  >
-                    {renderView(v)}
-                  </PaneBody>
-                )}
+                {viewBody(v)}
               </div>
             ))}
           </div>
