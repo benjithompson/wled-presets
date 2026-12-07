@@ -56,6 +56,8 @@ export interface LinkStatus {
 const PROBE_AFTER_MS = 700;
 /** HTTP is much slower than UDP: at most this many frames per second. */
 const HTTP_FPS = 12;
+/** The most frames a second an ESPHome light gets (see rate): smooth for one bulb, and it keeps up. */
+export const ESPHOME_MAX_FPS = 30;
 /** A stream with no frames for this long has ended; HTTP streams then give the device back. */
 const IDLE_MS = 2500;
 /**
@@ -191,7 +193,10 @@ export class LightSender {
 
   /** The frames a second this device is sent while it gets frames: its strip's, the admin's limit, or its hold. */
   rate(d: DeviceTarget): number {
-    return sendFps(d.info, Math.min(this.maxFps, this.hold.limit(d.id)), this.clockHz);
+    // An ESPHome light (a KAUF bulb, an ESP8266 on Wi-Fi) at 60 drops packets, its web
+    // server's too, and goes offline: it gets at most ESPHOME_MAX_FPS, and less when it is slow.
+    const cap = d.kind === 'esphome' ? Math.min(this.maxFps, ESPHOME_MAX_FPS) : this.maxFps;
+    return sendFps(d.info, Math.min(cap, this.hold.limit(d.id)), this.clockHz);
   }
 
   /**
@@ -199,9 +204,6 @@ export class LightSender {
    * over UDP gets fewer.
    */
   checked(d: DeviceTarget, c: DeviceCheck) {
-    // An ESPHome light takes every waiting packet at once and shows the newest: frames do not
-    // pile up in it. A slow answer is its web server's, and fewer frames would only look worse.
-    if (d.kind === 'esphome') return;
     const link = this.links.get(d.id);
     const now = Date.now();
     const sending = link && link.mode === 'udp' && now - link.lastFrame < IDLE_MS ? this.rate(d) : 0;
