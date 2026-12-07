@@ -95,7 +95,7 @@ export function buildRows({ devices, ha, off, fixtures, commands }: RowSources):
       status,
       statusText,
       area: '',
-      integration: 'WLED',
+      integration: d.kind === 'esphome' ? 'ESPHome' : 'WLED',
       leds: d.info?.leds?.count ?? null,
       fps: sending ? sending.fps : shows,
       sending,
@@ -200,13 +200,14 @@ export function sortRows(rows: DeviceRow[], sort: Sort): DeviceRow[] {
 
 export type GroupBy = 'source' | 'status' | 'area' | 'integration' | 'none';
 
-/** The rows in groups, in a fixed order (WLED first; On, Off, Offline, Disabled; "No area" last). */
+/** The rows in groups, in a fixed order (WLED first, then ESPHome; On, Off, Offline, Disabled; "No area" last). */
 export function groupRows(rows: DeviceRow[], by: GroupBy): [string, DeviceRow[]][] {
   if (by === 'none') return [['', rows]];
-  const label = (r: DeviceRow) => (by === 'source' ? (r.source === 'wled' ? 'WLED' : 'Home Assistant') : by === 'status' ? STATUS_NAME[r.status] : by === 'area' ? r.area || 'No area' : r.integration);
+  // By type, an ESPHome light (a KAUF bulb) has a group of its own, after WLED.
+  const label = (r: DeviceRow) => (by === 'source' ? (r.source === 'wled' ? r.integration : 'Home Assistant') : by === 'status' ? STATUS_NAME[r.status] : by === 'area' ? r.area || 'No area' : r.integration);
   const groups = new Map<string, DeviceRow[]>();
   for (const r of rows) groups.set(label(r), [...(groups.get(label(r)) ?? []), r]);
   const rank = (g: string) =>
-    by === 'source' ? (g === 'WLED' ? 0 : 1) : by === 'status' ? Object.values(STATUS_NAME).indexOf(g) : by === 'integration' ? (g === 'WLED' ? 0 : 1) : g === 'No area' ? 1 : 0;
+    by === 'source' || by === 'integration' ? (g === 'WLED' ? 0 : g === 'ESPHome' ? 1 : 2) : by === 'status' ? Object.values(STATUS_NAME).indexOf(g) : g === 'No area' ? 1 : 0;
   return [...groups].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
 }

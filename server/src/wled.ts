@@ -1,11 +1,19 @@
-import type { DeviceInfo, DevicePreset } from '../../shared/types.ts';
+import type { DeviceInfo, DeviceKind, DevicePreset } from '../../shared/types.ts';
 import net from 'node:net';
 import { presetLook } from './presetLook.ts';
+import { esphome } from './esphome.ts';
 
 export interface Endpoint {
   host: string;
   port: number;
+  /** What answers at the address: a WLED controller (the default) or an ESPHome light that takes DDP (see esphome.ts). */
+  kind?: DeviceKind;
 }
+
+/** An ESPHome light: the client below hands its calls to esphome.ts. */
+const isEsphome = (ep: Endpoint) => ep.kind === 'esphome';
+/** For what an ESPHome light does not have (WLED's settings, presets): an answer that says so. */
+const notWled = (): FetchResult<never> => ({ ok: false, status: 400, error: 'Not a WLED device (an ESPHome light)' });
 
 export type FetchResult<T> = { ok: true; status: number; data: T } | { ok: false; status: number; error: string };
 
@@ -29,7 +37,8 @@ export function lastWrite(ep: Endpoint): number {
 
 function noteWrite(url: string, method: string) {
   if (method === 'GET') return;
-  const m = /^(.*)\/json(?:\/state|\/si)?$/.exec(url);
+  // WLED's state, or an ESPHome light's turn_on/turn_off/set (see esphome.ts).
+  const m = /^(.*)\/json(?:\/state|\/si)?$/.exec(url) ?? /^(https?:\/\/[^/]+)\/(?:light|select)\/.*\/(?:turn_on|turn_off|set)(?:\?.*)?$/.exec(url);
   if (m) writes.set(m[1], Date.now());
 }
 
@@ -125,6 +134,7 @@ export function pickInfo(d: any): DeviceInfo {
 
 export const wled = {
   async info(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<DeviceInfo>> {
+    if (isEsphome(ep)) return esphome.info(ep, timeoutMs);
     const r = await requestJson(`${baseUrl(ep)}/json/info`, { timeoutMs });
     if (!r.ok) return r;
     if (!isWledInfo(r.data)) return { ok: false, status: r.status, error: 'Not a WLED device' };
@@ -136,6 +146,7 @@ export const wled = {
    * info only.
    */
   async infoAndPower(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<{ info: DeviceInfo; power: PowerState | null }>> {
+    if (isEsphome(ep)) return esphome.infoAndPower(ep, timeoutMs);
     const r = await requestJson<{ state?: unknown; info?: unknown }>(`${baseUrl(ep)}/json/si`, { timeoutMs });
     if (r.ok && isWledInfo(r.data?.info)) return { ok: true, status: r.status, data: { info: pickInfo(r.data.info), power: pickPower(r.data.state) } };
     if (!r.ok && r.status === 0) return r;
@@ -145,6 +156,8 @@ export const wled = {
 
   /** The LED outputs (see DeviceInfo.outputs), from the device's settings. */
   async outputs(ep: Endpoint, timeoutMs = 3000): Promise<FetchResult<NonNullable<DeviceInfo['outputs']>>> {
+    // One LED, no data line (see esphome.ts infoOf).
+    if (isEsphome(ep)) return { ok: true, status: 200, data: [{ len: 1, type: 43 }] };
     const r = await requestJson<{ hw?: { led?: { ins?: { len?: unknown; type?: unknown }[] } } }>(`${baseUrl(ep)}/json/cfg`, { timeoutMs });
     if (!r.ok) return r;
     const ins = r.data?.hw?.led?.ins;
@@ -153,11 +166,13 @@ export const wled = {
   },
 
   /** The device's state (only what this app reads of it). */
-  state(ep: Endpoint, timeoutMs = 1500) {
+  state(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<{ on?: boolean }>> {
+    if (isEsphome(ep)) return esphome.state(ep, timeoutMs);
     return requestJson<{ on?: boolean }>(`${baseUrl(ep)}/json/state`, { timeoutMs });
   },
   /** Whether the device shows real-time data now (WLED's info says "live"). */
   async live(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<boolean>> {
+    if (isEsphome(ep)) return esphome.live(ep, timeoutMs);
     const r = await requestJson<{ live?: boolean }>(`${baseUrl(ep)}/json/info`, { timeoutMs });
     return r.ok ? { ...r, data: !!r.data?.live } : r;
   },
@@ -166,7 +181,15 @@ export const wled = {
    * change to every other WLED in its sync group (on by default), and they would copy it: one
    * device switched on here switched on the rest, which the site had switched off.
    */
-  setState(ep: Endpoint, state: Record<string, unknown>, timeoutMs = 2000) {
+  /**
+   * Readies the device for a real-time stream. WLED takes one at any time; an ESPHome light has
+   * its DDP mode switched on (see esphome.ts stream).
+   */
+  stream(ep: Endpoint): Promise<FetchResult<unknown>> {
+    return isEsphome(ep) ? esphome.stream(ep) : Promise.resolve({ ok: true, status: 200, data: null });
+  },
+  setState(ep: Endpoint, state: Record<string, unknown>, timeoutMs = 2000): Promise<FetchResult<unknown>> {
+    if (isEsphome(ep)) return esphome.setState(ep, state, timeoutMs);
     return requestJson(`${baseUrl(ep)}/json/state`, { method: 'POST', body: { ...state, udpn: { nn: true } }, timeoutMs });
   },
 
@@ -193,6 +216,7 @@ export const wled = {
 
   /** All of the device's settings (WLED's /json/cfg). Passwords are not in it, only their lengths. */
   async config(ep: Endpoint, timeoutMs = 5000): Promise<FetchResult<Record<string, any>>> {
+    if (isEsphome(ep)) return notWled();
     const r = await requestJson<Record<string, any>>(`${baseUrl(ep)}/json/cfg`, { timeoutMs });
     if (r.ok && (!r.data || typeof r.data !== 'object' || Array.isArray(r.data))) return { ok: false, status: r.status, error: 'No settings in the answer' };
     return r;
@@ -202,17 +226,20 @@ export const wled = {
    * Changes the device's settings: WLED takes a partial config, applies it (LED outputs on its
    * next loop) and saves it. A device with a settings PIN answers 401.
    */
-  saveConfig(ep: Endpoint, patch: Record<string, unknown>, timeoutMs = 8000) {
+  saveConfig(ep: Endpoint, patch: Record<string, unknown>, timeoutMs = 8000): Promise<FetchResult<unknown>> {
+    if (isEsphome(ep)) return Promise.resolve(notWled());
     return requestJson(`${baseUrl(ep)}/json/cfg`, { method: 'POST', body: patch, timeoutMs });
   },
 
   /** The script WLED's own LED settings page runs: the LED types and GPIO pins of this build. */
-  ledSettingsScript(ep: Endpoint, timeoutMs = 5000) {
+  ledSettingsScript(ep: Endpoint, timeoutMs = 5000): Promise<FetchResult<string>> {
+    if (isEsphome(ep)) return Promise.resolve(notWled());
     return requestText(`${baseUrl(ep)}/settings/s.js?p=2`, timeoutMs);
   },
 
   /** The whole of /json/info. */
-  rawInfo(ep: Endpoint, timeoutMs = 3000) {
+  rawInfo(ep: Endpoint, timeoutMs = 3000): Promise<FetchResult<Record<string, unknown>>> {
+    if (isEsphome(ep)) return Promise.resolve(notWled());
     return requestJson<Record<string, unknown>>(`${baseUrl(ep)}/json/info`, { timeoutMs });
   },
 
@@ -222,6 +249,8 @@ export const wled = {
   },
 
   async presets(ep: Endpoint): Promise<FetchResult<DevicePreset[]>> {
+    // An ESPHome light has no presets of its own: scenes give it colors (see Lights).
+    if (isEsphome(ep)) return { ok: true, status: 200, data: [] };
     const r = await requestJson<Record<string, any>>(`${baseUrl(ep)}/presets.json`, { timeoutMs: 3000 });
     if (!r.ok) return r;
     return { ok: true, status: r.status, data: parsePresets(r.data) };

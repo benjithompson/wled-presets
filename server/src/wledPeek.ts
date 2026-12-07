@@ -91,7 +91,8 @@ export class WledPeek {
   }
 
   private connect() {
-    if (this.closed) return;
+    // An ESPHome light has no WLED WebSocket: its state comes from the status checks.
+    if (this.closed || this.ep.kind === 'esphome') return;
     const ws = new WebSocket(`${baseUrl(this.ep).replace(/^http/, 'ws')}/ws`, { handshakeTimeout: 3000, maxPayload: 64 * 1024 });
     this.ws = ws;
     let alive = true;

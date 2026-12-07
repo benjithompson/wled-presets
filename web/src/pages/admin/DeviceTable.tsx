@@ -273,11 +273,18 @@ export function DeviceTable({
     const d = r.device;
     if (d) {
       const n = presets[d.id]?.length ?? 0;
+      // An ESPHome light (a KAUF bulb) has no WLED presets or settings.
+      const wledOnly: ActionItem[] =
+        d.kind === 'esphome'
+          ? []
+          : [
+              { label: `${expanded === d.id ? 'Hide' : 'Show'} presets (${n})`, icon: ChevronDown, run: () => setExpanded(expanded === d.id ? null : d.id) },
+              { label: 'WLED settings', icon: SlidersHorizontal, run: () => onConfigure(d) }
+            ];
       return [
-        { label: `${expanded === d.id ? 'Hide' : 'Show'} presets (${n})`, icon: ChevronDown, run: () => setExpanded(expanded === d.id ? null : d.id) },
-        { label: 'WLED settings', icon: SlidersHorizontal, run: () => onConfigure(d) },
+        ...wledOnly,
         { label: 'Edit', icon: Pencil, run: () => onEdit(d) },
-        { label: 'Import its presets', icon: RefreshCw, disabled: !d.enabled, run: () => syncOne.mutate(d.id) },
+        ...(d.kind === 'esphome' ? [] : [{ label: 'Import its presets', icon: RefreshCw, disabled: !d.enabled, run: () => syncOne.mutate(d.id) }]),
         { label: d.enabled ? 'Disable' : 'Enable', icon: Power, disabled: toggle.isPending, run: () => toggle.mutate(d) },
         { label: 'Remove', icon: Trash2, danger: true, run: () => onRemove(d) }
       ];
@@ -296,21 +303,25 @@ export function DeviceTable({
       <div className="flex items-center justify-end gap-0.5">
         {d ? (
           <>
-            <button
-              type="button"
-              onClick={() => setExpanded(expanded === d.id ? null : d.id)}
-              aria-expanded={expanded === d.id}
-              aria-label={`Presets of ${r.name}`}
-              title={`${presets[d.id]?.length ?? 0} presets on it`}
-              className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[13px] font-medium whitespace-nowrap text-stone-600 tabular-nums hover:bg-stone-100 max-lg:hidden dark:text-stone-400 dark:hover:bg-stone-800"
-            >
-              <ListIcon className="size-3.5" />
-              {presets[d.id]?.length ?? 0}
-              <ChevronDown className={cn('size-3.5 transition', expanded === d.id && 'rotate-180')} />
-            </button>
-            <Button size="sm" variant="ghost" title="WLED settings" aria-label={`WLED settings of ${r.name}`} onClick={() => onConfigure(d)} className={icon}>
-              <SlidersHorizontal />
-            </Button>
+            {d.kind === 'esphome' ? null : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setExpanded(expanded === d.id ? null : d.id)}
+                  aria-expanded={expanded === d.id}
+                  aria-label={`Presets of ${r.name}`}
+                  title={`${presets[d.id]?.length ?? 0} presets on it`}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[13px] font-medium whitespace-nowrap text-stone-600 tabular-nums hover:bg-stone-100 max-lg:hidden dark:text-stone-400 dark:hover:bg-stone-800"
+                >
+                  <ListIcon className="size-3.5" />
+                  {presets[d.id]?.length ?? 0}
+                  <ChevronDown className={cn('size-3.5 transition', expanded === d.id && 'rotate-180')} />
+                </button>
+                <Button size="sm" variant="ghost" title="WLED settings" aria-label={`WLED settings of ${r.name}`} onClick={() => onConfigure(d)} className={icon}>
+                  <SlidersHorizontal />
+                </Button>
+              </>
+            )}
             <Button size="sm" variant="ghost" title="Edit" aria-label={`Edit ${r.name}`} onClick={() => onEdit(d)} className={icon}>
               <Pencil />
             </Button>
@@ -340,7 +351,8 @@ export function DeviceTable({
     const d = r.device;
     const e = r.ha?.entity;
     const bits: ReactNode[] = [<span key="addr" className="font-mono">{r.address}</span>];
-    if (d?.info?.ver) bits.push(<span key="ver">WLED {d.info.ver}</span>);
+    if (d?.kind === 'esphome') bits.push(<span key="ver">ESPHome light · DDP</span>);
+    else if (d?.info?.ver) bits.push(<span key="ver">WLED {d.info.ver}</span>);
     if (d && r.enabled && d.online && typeof d.info?.wifi?.signal === 'number') bits.push(<span key="wifi">Wi-Fi {d.info.wifi.signal}%</span>);
     if (r.fps != null) bits.push(<span key="fps" className="md:hidden">{r.sending ? `${r.fps} fps` : `${r.fps} fps on its own`}</span>);
     if (r.leds != null) bits.push(<span key="leds" className="lg:hidden">{r.leds} LEDs</span>);

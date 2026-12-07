@@ -5,12 +5,21 @@ import type { EffectSettings } from './effects.ts';
 import type { SceneTransitionChoice } from './transitions.ts';
 import type { Playlist } from './playlist.ts';
 
+/**
+ * What a device is: a WLED controller, or an ESPHome light that takes DDP frames (a KAUF bulb
+ * with its "WLED / DDP" effect): one LED, switched and read through ESPHome's web server.
+ */
+export type DeviceKind = 'wled' | 'esphome';
+export const DEVICE_KINDS: readonly DeviceKind[] = ['wled', 'esphome'];
+
 export interface Device {
   id: string;
   name: string;
   host: string;
   port: number;
   enabled: boolean;
+  /** Missing: WLED (devices saved before there were kinds). */
+  kind?: DeviceKind;
 }
 
 export interface DeviceWithStatus extends Device {

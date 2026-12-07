@@ -118,3 +118,14 @@ describe('device rows', () => {
     expect(groupRows(rows, 'source').map(([g]) => g)).toEqual(['WLED', 'Home Assistant']);
   });
 });
+
+describe('ESPHome lights in the table', () => {
+  it('have a group of their own by type, after WLED', () => {
+    const rows = buildRows(sources({ devices: [device('a'), { ...device('b'), kind: 'esphome' as const }] }));
+    expect(rows.map((r) => r.integration)).toEqual(['WLED', 'ESPHome']);
+    expect(groupRows(rows, 'source').map(([g, rs]) => [g, rs.length])).toEqual([
+      ['WLED', 1],
+      ['ESPHome', 1]
+    ]);
+  });
+});

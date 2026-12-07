@@ -40,7 +40,8 @@ const SCHEMA = `
     name TEXT NOT NULL,
     host TEXT NOT NULL,
     port INTEGER NOT NULL DEFAULT 80,
-    enabled INTEGER NOT NULL DEFAULT 1
+    enabled INTEGER NOT NULL DEFAULT 1,
+    kind TEXT NOT NULL DEFAULT 'wled'
   );
   CREATE TABLE IF NOT EXISTS public_presets (
     id TEXT PRIMARY KEY,
@@ -110,6 +111,9 @@ export function openDatabase(file: string) {
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
 
+  // A device's kind (WLED, or an ESPHome light that takes DDP): devices saved before are WLED.
+  if (!hasColumn(db, 'devices', 'kind')) db.exec("ALTER TABLE devices ADD COLUMN kind TEXT NOT NULL DEFAULT 'wled'");
+
   // v2 migration: explicit ordering of scenes (v1 sorted by name).
   if (!hasColumn(db, 'public_presets', 'sort_order')) {
     db.exec('ALTER TABLE public_presets ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0');
@@ -141,11 +145,11 @@ export function openDatabase(file: string) {
     setSetting: db.prepare(
       'INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
     ),
-    listDevices: db.prepare('SELECT id, name, host, port, enabled FROM devices ORDER BY name COLLATE NOCASE'),
-    getDevice: db.prepare('SELECT id, name, host, port, enabled FROM devices WHERE id = ?'),
+    listDevices: db.prepare('SELECT id, name, host, port, enabled, kind FROM devices ORDER BY name COLLATE NOCASE'),
+    getDevice: db.prepare('SELECT id, name, host, port, enabled, kind FROM devices WHERE id = ?'),
     upsertDevice: db.prepare(
-      `INSERT INTO devices(id, name, host, port, enabled) VALUES(@id, @name, @host, @port, @enabled)
-       ON CONFLICT(id) DO UPDATE SET name=excluded.name, host=excluded.host, port=excluded.port, enabled=excluded.enabled`
+      `INSERT INTO devices(id, name, host, port, enabled, kind) VALUES(@id, @name, @host, @port, @enabled, @kind)
+       ON CONFLICT(id) DO UPDATE SET name=excluded.name, host=excluded.host, port=excluded.port, enabled=excluded.enabled, kind=excluded.kind`
     ),
     deleteDevice: db.prepare('DELETE FROM devices WHERE id = ?'),
     listScenes: db.prepare('SELECT id, name, sort_order AS sortOrder, effects, sequence_id AS sequenceId, playlist FROM public_presets ORDER BY sort_order, name COLLATE NOCASE'),
@@ -214,7 +218,8 @@ export function openDatabase(file: string) {
     isEmpty: db.prepare<[], { n: number }>('SELECT (SELECT COUNT(*) FROM devices) + (SELECT COUNT(*) FROM public_presets) AS n')
   };
 
-  const rowToDevice = (r: any): Device => ({ id: r.id, name: r.name, host: r.host, port: r.port, enabled: Boolean(r.enabled) });
+  // kind only when not WLED: a WLED device reads as it did before there were kinds.
+  const rowToDevice = (r: any): Device => ({ id: r.id, name: r.name, host: r.host, port: r.port, enabled: Boolean(r.enabled), ...(r.kind === 'esphome' ? { kind: 'esphome' as const } : {}) });
 
   function listScenes(): Scene[] {
     const rows = stmt.listScenes.all() as (Omit<Scene, 'devicePresets' | 'effects' | 'sequenceId' | 'playlist'> & { effects: string | null; sequenceId: string | null; playlist: string | null })[];
@@ -267,7 +272,7 @@ export function openDatabase(file: string) {
       return r ? rowToDevice(r) : null;
     },
     saveDevice(d: Device) {
-      stmt.upsertDevice.run({ ...d, enabled: d.enabled ? 1 : 0 });
+      stmt.upsertDevice.run({ ...d, enabled: d.enabled ? 1 : 0, kind: d.kind ?? 'wled' });
     },
     deleteDevice: (id: string) => stmt.deleteDevice.run(id).changes > 0,
 
