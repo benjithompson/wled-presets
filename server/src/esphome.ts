@@ -39,6 +39,8 @@ export interface Discovered {
   ddpSelect: (Entity & { option: string; value: string | null; options?: string[] }) | null;
   /** The light's own effect that takes DDP, when it has one (an ESPHome DDP light effect). */
   ddpEffect: string | null;
+  /** The light found is a setting or disabled by default: a later one may be the main light (see parseEvents). */
+  lightAside?: boolean;
   /** Not in real ESPHome (always 4048): the DDP port of a fake light in development and tests. */
   ddpPort?: number;
   at: number;
@@ -87,11 +89,16 @@ export function parseEvents(text: string, at = Date.now()): Discovered {
     const e = entityPath(data.id);
     if (!e) continue;
     const name = typeof data.name === 'string' ? data.name : '';
-    if (e.domain === 'light' && !out.light) {
+    // The device's main light. A KAUF bulb has two more, hidden ones first ("Warm RGB", "Cold
+    // RGB": settings, disabled by default): a light that is a setting (entity_category) or
+    // disabled by default gives way to the first one that is neither.
+    const aside = !!data.entity_category || data.is_disabled_by_default === true;
+    if (e.domain === 'light' && (!out.light || (out.lightAside && !aside))) {
       out.light = { path: e.path, name };
+      out.lightAside = aside;
       const effects: unknown[] = Array.isArray(data.effects) ? data.effects : [];
       const ddp = effects.find((x) => typeof x === 'string' && DDP_OPTION.test(x));
-      if (typeof ddp === 'string') out.ddpEffect = ddp;
+      out.ddpEffect = typeof ddp === 'string' ? ddp : null;
     }
     if (e.domain === 'select' && !out.ddpSelect && Array.isArray(data.option)) {
       const option = data.option.find((x: unknown) => typeof x === 'string' && DDP_OPTION.test(x));
@@ -118,7 +125,7 @@ async function readEvents(ep: Endpoint, waitMs: number): Promise<FetchResult<Dis
         text += dec.decode(value, { stream: true });
         // Everything it has comes at once; the light and a name are enough to stop early.
         const d = parseEvents(text);
-        if (d.light && d.name && (d.ddpSelect || d.ddpEffect || text.length > 32_000)) break;
+        if (d.light && !d.lightAside && d.name && (d.ddpSelect || d.ddpEffect || text.length > 32_000)) break;
         if (text.length > 256_000) break;
       }
     } catch {

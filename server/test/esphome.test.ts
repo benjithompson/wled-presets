@@ -59,6 +59,26 @@ describe('ESPHome events', () => {
     expect(byName.ddpSelect).toBeNull();
   });
 
+  it('takes the main light, not a KAUF bulb’s hidden ones before it', () => {
+    const d = parseEvents(
+      [
+        'event: ping',
+        'data: {"title":"Kauf Bulb 59593c"}',
+        'event: state',
+        'data: {"name_id":"light/Warm RGB","id":"light-warm_rgb","domain":"light","name":"Warm RGB","entity_category":1,"is_disabled_by_default":true,"state":"OFF","effects":["None"]}',
+        'event: state',
+        'data: {"name_id":"light/Cold RGB","id":"light-cold_rgb","domain":"light","name":"Cold RGB","entity_category":1,"is_disabled_by_default":true,"state":"OFF","effects":["None"]}',
+        'event: state',
+        'data: {"name_id":"light/Kauf Bulb 59593c","id":"light-kauf_bulb_59593c","domain":"light","name":"Kauf Bulb 59593c","entity_category":0,"state":"ON","brightness":198,"effects":["None"]}',
+        'event: state',
+        'data: {"name_id":"select/Effect","id":"select-effect","domain":"select","name":"Effect","entity_category":1,"value":"WLED / DDP","option":["None","WLED / DDP"]}',
+        ''
+      ].join('\n')
+    );
+    expect(d.light).toEqual({ path: 'light/kauf_bulb_59593c', name: 'Kauf Bulb 59593c' });
+    expect(d.ddpSelect).toMatchObject({ path: 'select/effect', value: 'WLED / DDP', options: ['None', 'WLED / DDP'] });
+  });
+
   it('reads entity ids into paths', () => {
     expect(entityPath('light-kauf_bulb')).toEqual({ domain: 'light', path: 'light/kauf_bulb' });
     expect(entityPath('select/Effect')).toEqual({ domain: 'select', path: 'select/Effect' });
