@@ -17,7 +17,9 @@ const DDP = 'WLED / DDP';
 export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'object-id', select = true }: { name?: string; naming?: 'object-id' | 'name'; select?: boolean } = {}) {
   const light = { on: true, bri: 200, rgb: [255, 180, 100] as [number, number, number] };
   const effect = { value: 'None' };
-  const ddp = { packets: 0, shown: 0, last: [0, 0, 0] as [number, number, number] };
+  // `last`: what the bulb shows of the last frame, as KAUF's does: with its light on, scaled so
+  // the brightest channel is the light's brightness; with it off, as it came (raw).
+  const ddp = { packets: 0, shown: 0, last: [0, 0, 0] as [number, number, number], raw: false, frames: [] as [number, number, number][] };
   const requests: { method: string; url: string }[] = [];
   const lightId = naming === 'name' ? `light/${name}` : 'light-kauf_bulb';
   const selectId = naming === 'name' ? 'select/Effect' : 'select-effect';
@@ -41,7 +43,11 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
     // KAUF: a DDP packet at data offset 0 with at least one RGB; only in its DDP mode.
     if (msg.length < 13 || msg.readUInt32BE(4) !== 0 || (select && effect.value !== DDP)) return;
     ddp.shown++;
-    ddp.last = [msg[10], msg[11], msg[12]];
+    const rgb: [number, number, number] = [msg[10], msg[11], msg[12]];
+    const max = Math.max(...rgb);
+    ddp.raw = !light.on || max === 0;
+    ddp.last = ddp.raw ? rgb : (rgb.map((v) => Math.round((v * light.bri) / max)) as [number, number, number]);
+    ddp.frames.push(ddp.last);
   });
 
   const server = http.createServer((req, res) => {
@@ -76,6 +82,7 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
       res.writeHead(200);
       return res.end();
     }
+    if (select && decodeURIComponent(url.pathname) === selectPath && req.method === 'GET') return json(200, selectJson());
     if (select && url.pathname === `${selectPath}/set` && req.method === 'POST') {
       const option = url.searchParams.get('option') ?? '';
       if (!OPTIONS.includes(option)) return json(400, { error: 'unknown option' });

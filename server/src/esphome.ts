@@ -1,4 +1,5 @@
 import type { DeviceInfo } from '../../shared/types.ts';
+import { RealtimeOut } from './realtime.ts';
 import { baseUrl, requestJson, type Endpoint, type FetchResult, type PowerState } from './wled.ts';
 
 /**
@@ -35,7 +36,7 @@ export interface Discovered {
   name: string | null;
   light: Entity | null;
   /** A select that switches the bulb's DDP mode (KAUF: "Effect"), with its DDP option. */
-  ddpSelect: (Entity & { option: string; value: string | null }) | null;
+  ddpSelect: (Entity & { option: string; value: string | null; options?: string[] }) | null;
   /** The light's own effect that takes DDP, when it has one (an ESPHome DDP light effect). */
   ddpEffect: string | null;
   /** Not in real ESPHome (always 4048): the DDP port of a fake light in development and tests. */
@@ -48,21 +49,8 @@ const found = new Map<string, Discovered>();
 /** For tests: forget what was found. */
 export function forgetDiscovered() {
   found.clear();
-  shown.clear();
-}
-
-/**
- * The DDP color each light shows now, by its address (see noteFrame). KAUF's bulb shows a DDP
- * frame as raw values: its light keeps its own color, at brightness 0 meanwhile. A fade or a
- * brightness change starts from that, so the light seems to go dark at once, or flashes its own
- * color. Given the frame's color first, it fades from what it shows.
- */
-const shown = new Map<string, [number, number, number]>();
-
-/** The light was sent a DDP frame (its first LED is what it shows). A black one shows as off. */
-export function noteFrame(ep: Endpoint, rgb: Uint8Array) {
-  if (rgb.length < 3 || (!rgb[0] && !rgb[1] && !rgb[2])) shown.delete(baseUrl(ep));
-  else shown.set(baseUrl(ep), [rgb[0], rgb[1], rgb[2]]);
+  for (const key of [...raws.keys()]) stopRaw(key);
+  offUntil.clear();
 }
 
 /**
@@ -107,7 +95,7 @@ export function parseEvents(text: string, at = Date.now()): Discovered {
     }
     if (e.domain === 'select' && !out.ddpSelect && Array.isArray(data.option)) {
       const option = data.option.find((x: unknown) => typeof x === 'string' && DDP_OPTION.test(x));
-      if (typeof option === 'string') out.ddpSelect = { path: e.path, name, option, value: typeof data.value === 'string' ? data.value : typeof data.state === 'string' ? data.state : null };
+      if (typeof option === 'string') out.ddpSelect = { path: e.path, name, option, options: data.option.filter((x: unknown): x is string => typeof x === 'string'), value: typeof data.value === 'string' ? data.value : typeof data.state === 'string' ? data.state : null };
     }
   }
   return out;
@@ -176,11 +164,142 @@ interface LightState {
   effect?: string;
 }
 
-const toPower = (s: LightState): PowerState | null =>
-  typeof s?.state === 'string' ? { on: s.state.toUpperCase() === 'ON', bri: Math.max(1, Math.min(255, Math.round(s.brightness ?? 255))) } : null;
+/** How long the light fades when it is switched or dimmed, in whole seconds (ESPHome's web server takes no fractions). */
+export const FADE_S = 1;
+const FADE_MS = FADE_S * 1000;
+/** How often a fade's frame goes out while nothing else sends one. */
+const FADE_STEP_MS = 25;
 
-/** How long (seconds) the light fades when it is switched or its brightness or color changes: WLED's default. */
-export const FADE_S = 0.7;
+/**
+ * KAUF's bulb in its DDP mode shows each frame in one of two ways:
+ * - With its light on, it scales a frame so the brightest channel is the light's brightness,
+ *   without gamma. Every REST call shows the light's own color, gamma-corrected, until the next
+ *   frame comes. So a fade or a dimming jumps, and a fade out starts from dark.
+ * - With its light off, it shows a frame as it comes (its raw mode).
+ *
+ * So the site runs it in raw mode while it streams, and does what WLED does itself: it scales the
+ * frames by the light's brightness, fades a change of brightness over FADE_S, and fades out
+ * before it switches the DDP mode off. A light in its DDP mode with its light off counts as on
+ * (see powerOf); off is DDP mode off and the light off.
+ */
+interface Raw {
+  ep: Endpoint;
+  port: number;
+  /** The last frame's first LED, as it came (before the brightness). */
+  frame: [number, number, number] | null;
+  /** A fade: the level it starts from, when, and the level it goes to (0 to 255). */
+  from: number;
+  at: number;
+  to: number;
+  /** Fading out: off when the fade ends. */
+  off: boolean;
+  /** The light's brightness (1 to 255): its level while on. */
+  bri: number;
+  /** When raw mode began: a report from before the light was switched off for it is old. */
+  since: number;
+  timer: ReturnType<typeof setInterval> | null;
+}
+const raws = new Map<string, Raw>();
+/** Lights switched off from DDP mode a moment ago: off, whatever their select still says. */
+const offUntil = new Map<string, number>();
+let out: RealtimeOut | null = null;
+
+const levelOf = (r: Raw, now = Date.now()) => r.from + (r.to - r.from) * Math.min(1, (now - r.at) / FADE_MS);
+
+/** The light's first LED as it shows at its level now. */
+function scaled(r: Raw, rgb: ArrayLike<number>, now = Date.now()): Uint8Array {
+  const k = levelOf(r, now) / 255;
+  return new Uint8Array([Math.round(rgb[0] * k), Math.round(rgb[1] * k), Math.round(rgb[2] * k)]);
+}
+
+/** Fades the light to `to`; `off`: then switches its DDP mode off. */
+function fade(r: Raw, to: number, off = false) {
+  const now = Date.now();
+  r.from = levelOf(r, now);
+  r.at = now;
+  r.to = to;
+  r.off = off;
+  if (r.timer) return;
+  // The frames that come go out at the level of the moment; the last one, again and again, while none comes.
+  r.timer = setInterval(() => {
+    const t = Date.now();
+    if (r.frame) (out ??= new RealtimeOut()).sendDdp(r.ep.host, r.port, scaled(r, r.frame, t));
+    if (t - r.at < FADE_MS) return;
+    clearInterval(r.timer!);
+    r.timer = null;
+    if (r.off) void leaveRaw(r);
+  }, FADE_STEP_MS);
+  r.timer.unref?.();
+}
+
+/** Ends raw mode (a fade out ended): DDP mode off, so the bulb shows its light, which is off. */
+async function leaveRaw(r: Raw) {
+  const key = baseUrl(r.ep);
+  if (raws.get(key) !== r) return;
+  raws.delete(key);
+  await ddpModeOff(r.ep);
+}
+
+/** Switches the bulb's DDP mode off (its select to "None"): with its light off, it is off. */
+async function ddpModeOff(ep: Endpoint) {
+  offUntil.set(baseUrl(ep), Date.now() + 5000);
+  const d = await discover(ep);
+  const sel = d.ok ? d.data.ddpSelect : null;
+  const none = d.ok ? noneOption(d.data) : null;
+  if (!sel || !none) return;
+  const res = await post(ep, sel.path, 'set', { option: none });
+  if (res.ok) sel.value = none;
+}
+
+/** The select's option that is not DDP mode (KAUF: "None"). */
+function noneOption(d: Discovered): string | null {
+  const sel = d.ddpSelect;
+  if (!sel) return null;
+  const others = (sel.options ?? ['None']).filter((o) => o !== sel.option);
+  return others.find((o) => /^none$/i.test(o)) ?? others[0] ?? null;
+}
+
+/**
+ * A frame for an ESPHome light, from the sender (see LightSender.send): in raw mode, at the
+ * light's level. It is noted, so a fade has it to show while no frame comes.
+ */
+export function frameFor(ep: Endpoint, rgb: Uint8Array): Uint8Array {
+  const r = raws.get(baseUrl(ep));
+  if (!r || rgb.length < 3) return rgb;
+  r.frame = [rgb[0], rgb[1], rgb[2]];
+  return scaled(r, rgb);
+}
+
+/** The light's power as the site counts it (see Raw). */
+function powerOf(ep: Endpoint, s: LightState, d: Discovered | null): PowerState | null {
+  if (typeof s?.state !== 'string') return null;
+  const key = baseUrl(ep);
+  const on = s.state.toUpperCase() === 'ON';
+  const bri = Math.max(1, Math.min(255, Math.round(s.brightness ?? 255)));
+  const r = raws.get(key);
+  if (on) {
+    // Switched on somewhere else: the bulb scales frames itself again. (Just after raw mode
+    // began, the report is from before its light went off.)
+    if (r && Date.now() - r.since < 3000) return { on: !r.off, bri: r.bri };
+    if (r) stopRaw(key);
+    return { on, bri };
+  }
+  if (r) return { on: !r.off, bri: r.bri };
+  if ((offUntil.get(key) ?? 0) > Date.now()) return { on: false, bri };
+  // In its DDP mode with its light off: raw mode from before (the site restarted, say).
+  const sel = d?.ddpSelect;
+  if (sel && sel.value === sel.option) {
+    raws.set(key, { ep, port: d!.ddpPort ?? ESPHOME_DDP_PORT, frame: null, from: bri, at: 0, to: bri, off: false, bri, since: Date.now(), timer: null });
+    return { on: true, bri };
+  }
+  return { on: false, bri };
+}
+
+function stopRaw(key: string) {
+  const r = raws.get(key);
+  if (r?.timer) clearInterval(r.timer);
+  raws.delete(key);
+}
 
 /** A POST to one of the device's entities (ESPHome takes the values in the query). */
 function post(ep: Endpoint, path: string, action: string, query: Record<string, string | number> = {}, timeoutMs = 2000) {
@@ -191,6 +310,14 @@ function post(ep: Endpoint, path: string, action: string, query: Record<string, 
 async function lightPath(ep: Endpoint): Promise<FetchResult<string>> {
   const d = await discover(ep);
   return d.ok ? { ok: true, status: d.status, data: d.data.light!.path } : d;
+}
+
+/** Reads the DDP select's value now (it can change on the bulb's own page). */
+async function readSelect(ep: Endpoint, d: Discovered, timeoutMs: number) {
+  const sel = d.ddpSelect;
+  if (!sel) return;
+  const r = await requestJson<{ value?: string; state?: string }>(`${baseUrl(ep)}/${sel.path}`, { timeoutMs });
+  if (r.ok && r.data && typeof r.data === 'object') sel.value = typeof r.data.value === 'string' ? r.data.value : typeof r.data.state === 'string' ? r.data.state : sel.value;
 }
 
 /** Answers like a WLED one for what is not needed here (not an error). */
@@ -214,17 +341,25 @@ export const esphome = {
     return done(infoOf(d.data));
   },
 
-  async infoAndPower(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<{ info: DeviceInfo; power: PowerState | null }>> {
+  async powerState(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<PowerState | null>> {
     const d = await discover(ep);
     if (!d.ok) return d;
     const s = await esphome.lightState(ep, timeoutMs);
     if (!s.ok) return s;
-    return done({ info: infoOf(d.data), power: toPower(s.data) });
+    if (s.data?.state?.toUpperCase() !== 'ON') await readSelect(ep, d.data, timeoutMs);
+    return done(powerOf(ep, s.data, d.data));
+  },
+
+  async infoAndPower(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<{ info: DeviceInfo; power: PowerState | null }>> {
+    const d = await discover(ep);
+    if (!d.ok) return d;
+    const p = await esphome.powerState(ep, timeoutMs);
+    return p.ok ? done({ info: infoOf(d.data), power: p.data }) : p;
   },
 
   async state(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<{ on?: boolean }>> {
-    const s = await esphome.lightState(ep, timeoutMs);
-    return s.ok ? done({ on: toPower(s.data)?.on }) : s;
+    const p = await esphome.powerState(ep, timeoutMs);
+    return p.ok ? done({ on: p.data?.on }) : p;
   },
 
   /**
@@ -242,57 +377,85 @@ export const esphome = {
     return done(true);
   },
 
-  /** Switches on the light's DDP mode, so it shows the frames that come (see live). */
+  /**
+   * Readies the light for frames, switched on if it is off. KAUF's: its DDP mode on, and its
+   * light off, for raw mode (see Raw), at the light's brightness; from off, it fades in. Others:
+   * the light's DDP effect, or the light on.
+   */
   async stream(ep: Endpoint): Promise<FetchResult<unknown>> {
     const d = await discover(ep);
     if (!d.ok) return d;
+    const key = baseUrl(ep);
     const sel = d.data.ddpSelect;
+    const s = await esphome.lightState(ep);
+    if (!s.ok) return s;
+    const lit = s.data?.state?.toUpperCase() === 'ON';
+    const bri = Math.max(1, Math.min(255, Math.round(s.data?.brightness ?? 255)));
     if (sel) {
-      if (sel.value === sel.option) return done(null);
-      const r = await post(ep, sel.path, 'set', { option: sel.option });
-      if (r.ok) sel.value = sel.option;
-      return r;
+      if (!lit) await readSelect(ep, d.data, 1500);
+      const r = raws.get(key);
+      if (r) {
+        // Fading out: back to its level.
+        if (r.off) fade(r, r.bri);
+      } else {
+        const wasOn = lit || sel.value === sel.option;
+        const raw: Raw = { ep, port: d.data.ddpPort ?? ESPHOME_DDP_PORT, frame: null, from: wasOn ? bri : 0, at: Date.now(), to: bri, off: false, bri, since: Date.now(), timer: null };
+        raws.set(key, raw);
+        offUntil.delete(key);
+        if (!wasOn) fade(raw, bri);
+      }
+      // Set every time: the bulb takes it only as it is set (a bulb just restarted shows it, but may not be in it).
+      const m = await post(ep, sel.path, 'set', { option: sel.option });
+      if (!m.ok) return m;
+      sel.value = sel.option;
+      if (lit) return post(ep, d.data.light!.path, 'turn_off', { transition: 0 });
+      return done(null);
     }
     if (d.data.ddpEffect) return post(ep, d.data.light!.path, 'turn_on', { effect: d.data.ddpEffect });
+    if (!lit) return post(ep, d.data.light!.path, 'turn_on', { transition: FADE_S });
     return done(null);
   },
 
   /**
    * Does what a WLED state change asks of a light: on and off, brightness, a color (a segment's
-   * first color, or the first LED of an HTTP frame). WLED's real-time override (lor) needs
-   * nothing: the light goes back to its own color by itself when DDP stops. Presets and restarts
-   * are not for it.
+   * first color, or the first LED of an HTTP frame). In raw mode (see Raw) on, off and brightness
+   * are fades of the frames, and a color ends it. WLED's real-time override (lor) needs nothing:
+   * the light keeps the last frame. Presets and restarts are not for it.
    */
   async setState(ep: Endpoint, st: Record<string, any>, timeoutMs = 2000): Promise<FetchResult<unknown>> {
     if (st.ps != null) return { ok: false, status: 400, error: 'An ESPHome light has no WLED presets' };
     if (st.rb) return { ok: false, status: 400, error: 'Restart an ESPHome light from its own page' };
     const p = await lightPath(ep);
     if (!p.ok) return p;
-    // A DDP frame it shows (see shown): it takes that color first, so what follows starts from it.
-    const frame = shown.get(baseUrl(ep));
-    if (st.on === false) {
-      shown.delete(baseUrl(ep));
-      if (frame) {
-        const r = await post(ep, p.data, 'turn_on', { r: frame[0], g: frame[1], b: frame[2], transition: 0 }, timeoutMs);
-        if (!r.ok) return r;
-      }
-      return post(ep, p.data, 'turn_off', { transition: FADE_S }, timeoutMs);
-    }
+    const key = baseUrl(ep);
     const rgb = colorOf(st);
+    const bri = typeof st.bri === 'number' && st.bri > 0 ? Math.min(255, Math.round(st.bri)) : null;
+    const r = raws.get(key);
+    if (r && !rgb) {
+      if (st.on === false) fade(r, 0, true);
+      else if (bri != null || r.off) fade(r, (r.bri = bri ?? r.bri));
+      return done(null);
+    }
+    if (st.on === false) {
+      const res = await post(ep, p.data, 'turn_off', { transition: FADE_S }, timeoutMs);
+      // In its DDP mode, its light off would count as on (raw mode): the mode goes off after the fade.
+      const d = await discover(ep);
+      if (res.ok && d.ok && d.data.ddpSelect && d.data.ddpSelect.value !== noneOption(d.data)) {
+        offUntil.set(key, Date.now() + FADE_MS + 5000);
+        // Unless it streams again meanwhile.
+        setTimeout(() => void (raws.has(key) || ddpModeOff(ep)), FADE_MS + 100).unref?.();
+      }
+      return res;
+    }
     const query: Record<string, number> = {};
-    if (typeof st.bri === 'number' && st.bri > 0) query.brightness = Math.min(255, Math.round(st.bri));
+    if (bri != null) query.brightness = bri;
     if (rgb) Object.assign(query, { r: rgb[0], g: rgb[1], b: rgb[2] });
     // Nothing for the light (WLED's real-time override, lor): nothing is sent.
     if (st.on !== true && !Object.keys(query).length) return done(null);
-    shown.delete(baseUrl(ep));
-    if (frame && !rgb) {
-      // Brighter or dimmer while it shows DDP: in the frame's color, at once (a fade would start
-      // from dark). The frames that follow show at the new brightness.
-      Object.assign(query, { r: frame[0], g: frame[1], b: frame[2], transition: 0 });
-    } else {
-      // An HTTP frame: no fade between frames. Anything else fades, as WLED does.
-      query.transition = Array.isArray(st.seg?.i) ? 0 : FADE_S;
-    }
+    // A color ends raw mode: the light shows it (on).
+    if (r) stopRaw(key);
+    // An HTTP frame: no fade between frames. Anything else fades, as WLED does.
+    query.transition = Array.isArray(st.seg?.i) ? 0 : FADE_S;
     return post(ep, p.data, 'turn_on', query, timeoutMs);
   }
 };
