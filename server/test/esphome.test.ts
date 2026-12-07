@@ -247,6 +247,21 @@ describe('frames to an ESPHome light', () => {
     }
   });
 
+  it('go in raw mode when the bulb’s event stream does not say its DDP select in time', async () => {
+    mock = await startMockEsphome(0, { selectInEvents: false });
+    const info = await wled.info({ host: '127.0.0.1', port: mock.port, kind: 'esphome' }, 8000);
+    const d = device(mock, info.ok ? info.data : null);
+    const sender = new LightSender();
+    try {
+      const m = mock;
+      await sendUntil(sender, d, [200, 40, 10], () => m.ddp.raw && m.ddp.shown > 3);
+      expect(m.effect.value).toBe('WLED / DDP');
+      expect(m.requests.some((r) => r.url.startsWith('/select/effect?detail=all'))).toBe(true);
+    } finally {
+      sender.close();
+    }
+  });
+
   it('switch the light off again when it is on while frames come (the request was lost)', async () => {
     mock = await startMockEsphome(0);
     const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
