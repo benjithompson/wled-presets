@@ -48,6 +48,21 @@ const found = new Map<string, Discovered>();
 /** For tests: forget what was found. */
 export function forgetDiscovered() {
   found.clear();
+  shown.clear();
+}
+
+/**
+ * The DDP color each light shows now, by its address (see noteFrame). KAUF's bulb shows a DDP
+ * frame as raw values: its light keeps its own color, at brightness 0 meanwhile. A fade or a
+ * brightness change starts from that, so the light seems to go dark at once, or flashes its own
+ * color. Given the frame's color first, it fades from what it shows.
+ */
+const shown = new Map<string, [number, number, number]>();
+
+/** The light was sent a DDP frame (its first LED is what it shows). A black one shows as off. */
+export function noteFrame(ep: Endpoint, rgb: Uint8Array) {
+  if (rgb.length < 3 || (!rgb[0] && !rgb[1] && !rgb[2])) shown.delete(baseUrl(ep));
+  else shown.set(baseUrl(ep), [rgb[0], rgb[1], rgb[2]]);
 }
 
 /**
@@ -164,6 +179,9 @@ interface LightState {
 const toPower = (s: LightState): PowerState | null =>
   typeof s?.state === 'string' ? { on: s.state.toUpperCase() === 'ON', bri: Math.max(1, Math.min(255, Math.round(s.brightness ?? 255))) } : null;
 
+/** How long (seconds) the light fades when it is switched or its brightness or color changes: WLED's default. */
+export const FADE_S = 0.7;
+
 /** A POST to one of the device's entities (ESPHome takes the values in the query). */
 function post(ep: Endpoint, path: string, action: string, query: Record<string, string | number> = {}, timeoutMs = 2000) {
   const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString();
@@ -250,15 +268,32 @@ export const esphome = {
     if (st.rb) return { ok: false, status: 400, error: 'Restart an ESPHome light from its own page' };
     const p = await lightPath(ep);
     if (!p.ok) return p;
-    if (st.on === false) return post(ep, p.data, 'turn_off', {}, timeoutMs);
+    // A DDP frame it shows (see shown): it takes that color first, so what follows starts from it.
+    const frame = shown.get(baseUrl(ep));
+    if (st.on === false) {
+      shown.delete(baseUrl(ep));
+      if (frame) {
+        const r = await post(ep, p.data, 'turn_on', { r: frame[0], g: frame[1], b: frame[2], transition: 0 }, timeoutMs);
+        if (!r.ok) return r;
+      }
+      return post(ep, p.data, 'turn_off', { transition: FADE_S }, timeoutMs);
+    }
     const rgb = colorOf(st);
     const query: Record<string, number> = {};
     if (typeof st.bri === 'number' && st.bri > 0) query.brightness = Math.min(255, Math.round(st.bri));
     if (rgb) Object.assign(query, { r: rgb[0], g: rgb[1], b: rgb[2] });
-    // An HTTP frame: no fade between frames.
-    if (Array.isArray(st.seg?.i)) query.transition = 0;
-    if (st.on === true || Object.keys(query).length) return post(ep, p.data, 'turn_on', query, timeoutMs);
-    return done(null);
+    // Nothing for the light (WLED's real-time override, lor): nothing is sent.
+    if (st.on !== true && !Object.keys(query).length) return done(null);
+    shown.delete(baseUrl(ep));
+    if (frame && !rgb) {
+      // Brighter or dimmer while it shows DDP: in the frame's color, at once (a fade would start
+      // from dark). The frames that follow show at the new brightness.
+      Object.assign(query, { r: frame[0], g: frame[1], b: frame[2], transition: 0 });
+    } else {
+      // An HTTP frame: no fade between frames. Anything else fades, as WLED does.
+      query.transition = Array.isArray(st.seg?.i) ? 0 : FADE_S;
+    }
+    return post(ep, p.data, 'turn_on', query, timeoutMs);
   }
 };
 
