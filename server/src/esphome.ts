@@ -272,6 +272,13 @@ export function onEsphomeNote(fn: typeof note) {
   note = fn;
 }
 const nameOf = (ep: Endpoint) => (ep as { name?: string }).name ?? ep.host;
+/** In raw mode now: said once, after readying it failed (see stream). */
+function ready(ep: Endpoint, key: string) {
+  const w = readying.get(key);
+  if (!w?.failed) return;
+  w.failed = false;
+  note('info', `"${nameOf(ep)}" is in its raw DDP mode now`);
+}
 /** Lights switched off from DDP mode a moment ago: off, whatever their select still says. */
 const offUntil = new Map<string, number>();
 let out: RealtimeOut | null = null;
@@ -389,6 +396,8 @@ function powerOf(ep: Endpoint, s: LightState, d: Discovered | null): PowerState 
   const sel = d?.ddpSelect;
   if (sel && sel.value === sel.option) {
     raws.set(key, { ep, port: d!.ddpPort ?? ESPHOME_DDP_PORT, frame: null, frameAt: 0, from: bri, at: 0, to: bri, off: false, bri, since: Date.now(), timer: null });
+    // Readying it seemed to fail (a lost answer), but the bulb took it.
+    ready(ep, key);
     return { on: true, bri };
   }
   return { on: false, bri };
@@ -501,7 +510,7 @@ export const esphome = {
     // A light with a DDP select that is not in raw mode now is tried again while frames come (see frameFor).
     const failed = !r.ok || (!!found.get(key)?.ddpSelect && !raws.has(key));
     if (failed && !w.failed) note('warn', `"${nameOf(ep)}" did not switch to its raw DDP mode (${r.ok ? 'no answer' : r.error}): trying again every ${RETRY_MS / 1000} s while it gets frames`);
-    else if (!failed && w.failed) note('info', `"${nameOf(ep)}" is in its raw DDP mode now`);
+    else if (!failed) ready(ep, key);
     w.failed = failed;
     return r;
   },

@@ -8,7 +8,7 @@ import { createAuth } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { openDatabase } from '../src/db.ts';
 import { Bus } from '../src/events.ts';
-import { entityPath, forgetDiscovered, parseEvents } from '../src/esphome.ts';
+import { entityPath, forgetDiscovered, onEsphomeNote, parseEvents } from '../src/esphome.ts';
 import { LightSender, type DeviceTarget } from '../src/lightSender.ts';
 import { Lights } from '../src/lights.ts';
 import { wled } from '../src/wled.ts';
@@ -359,6 +359,39 @@ describe('frames to an ESPHome light', () => {
       }
     } finally {
       sender.close();
+    }
+  }, 15000);
+
+  it('says when readying a light failed, and when it is in raw mode after all (an answer was lost)', async () => {
+    const notes: string[] = [];
+    onEsphomeNote((level, msg) => notes.push(`${level}: ${msg}`));
+    mock = await startMockEsphome(0);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const info = await wled.info(ep, 4000);
+    const d = device(mock, info.ok ? info.data : null);
+    const m = mock;
+    m.failNext.push('/select/effect/set', '/select/effect/set', '/select/effect/set');
+    const sender = new LightSender();
+    try {
+      let n = 0;
+      const timer = setInterval(() => sender.send(d, new Uint8Array([200, 40, 10 + (n++ % 9)])), 30);
+      try {
+        await until(() => notes.length > 0);
+      } finally {
+        clearInterval(timer);
+      }
+      expect(notes).toEqual([expect.stringMatching(/^warn: "Porch bulb" did not switch to its raw DDP mode/)]);
+      // The bulb took it after all: its DDP mode on, its light off. A status check finds it so.
+      await wait(3100);
+      m.effect.value = 'WLED / DDP';
+      m.light.on = false;
+      const p = await wled.infoAndPower(d);
+      expect(p.ok && p.data.power?.on).toBe(true);
+      expect(notes.at(-1)).toBe('info: "Porch bulb" is in its raw DDP mode now');
+      expect(notes.length).toBe(2);
+    } finally {
+      sender.close();
+      onEsphomeNote(() => {});
     }
   }, 15000);
 
