@@ -20,6 +20,7 @@ import { FramePipeline } from './framePipeline.ts';
 import { stallText } from './frameLoop.ts';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { LightSender } from './lightSender.ts';
+import { onEsphomeNote } from './esphome.ts';
 import { frameClock } from './ledTiming.ts';
 import { RoofView } from './roofView.ts';
 import { LightScheduler } from './lightSchedule.ts';
@@ -54,6 +55,7 @@ if (db.countUsers() === 0) {
 }
 
 const sender = new LightSender((level, msg) => lights.log(level, 'lights', msg));
+onEsphomeNote((level, msg) => lights.log(level, 'lights', msg));
 // The admin's frame rate limit (Devices → Settings → Frame rate), now and whenever it changes: the clock follows it (see frameClock).
 const applyFrameRate = () => {
   const limit = readSettings(db).maxFps;
