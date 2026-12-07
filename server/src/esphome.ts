@@ -39,6 +39,8 @@ export interface Discovered {
   ddpSelect: (Entity & { option: string; value: string | null; options?: string[] }) | null;
   /** The light's own effect that takes DDP, when it has one (an ESPHome DDP light effect). */
   ddpEffect: string | null;
+  /** The light found is a setting or disabled by default: a later one may be the main light (see parseEvents). */
+  lightAside?: boolean;
   /** Not in real ESPHome (always 4048): the DDP port of a fake light in development and tests. */
   ddpPort?: number;
   at: number;
@@ -87,11 +89,16 @@ export function parseEvents(text: string, at = Date.now()): Discovered {
     const e = entityPath(data.id);
     if (!e) continue;
     const name = typeof data.name === 'string' ? data.name : '';
-    if (e.domain === 'light' && !out.light) {
+    // The device's main light. A KAUF bulb has two more, hidden ones first ("Warm RGB", "Cold
+    // RGB": settings, disabled by default): a light that is a setting (entity_category) or
+    // disabled by default gives way to the first one that is neither.
+    const aside = !!data.entity_category || data.is_disabled_by_default === true;
+    if (e.domain === 'light' && (!out.light || (out.lightAside && !aside))) {
       out.light = { path: e.path, name };
+      out.lightAside = aside;
       const effects: unknown[] = Array.isArray(data.effects) ? data.effects : [];
       const ddp = effects.find((x) => typeof x === 'string' && DDP_OPTION.test(x));
-      if (typeof ddp === 'string') out.ddpEffect = ddp;
+      out.ddpEffect = typeof ddp === 'string' ? ddp : null;
     }
     if (e.domain === 'select' && !out.ddpSelect && Array.isArray(data.option)) {
       const option = data.option.find((x: unknown) => typeof x === 'string' && DDP_OPTION.test(x));
@@ -118,7 +125,7 @@ async function readEvents(ep: Endpoint, waitMs: number): Promise<FetchResult<Dis
         text += dec.decode(value, { stream: true });
         // Everything it has comes at once; the light and a name are enough to stop early.
         const d = parseEvents(text);
-        if (d.light && d.name && (d.ddpSelect || d.ddpEffect || text.length > 32_000)) break;
+        if (d.light && !d.lightAside && d.name && (d.ddpSelect || d.ddpEffect || text.length > 32_000)) break;
         if (text.length > 256_000) break;
       }
     } catch {
@@ -185,8 +192,9 @@ const FADE_STEP_MS = 25;
 interface Raw {
   ep: Endpoint;
   port: number;
-  /** The last frame's first LED, as it came (before the brightness). */
+  /** The last frame's first LED, as it came (before the brightness), and when it came. */
   frame: [number, number, number] | null;
+  frameAt: number;
   /** A fade: the level it starts from, when, and the level it goes to (0 to 255). */
   from: number;
   at: number;
@@ -223,7 +231,8 @@ function fade(r: Raw, to: number, off = false) {
   // The frames that come go out at the level of the moment; the last one, again and again, while none comes.
   r.timer = setInterval(() => {
     const t = Date.now();
-    if (r.frame) (out ??= new RealtimeOut()).sendDdp(r.ep.host, r.port, scaled(r, r.frame, t));
+    // Frames still coming carry the fade themselves: none in between, which would only add traffic.
+    if (r.frame && t - r.frameAt > FADE_STEP_MS * 1.5) (out ??= new RealtimeOut()).sendDdp(r.ep.host, r.port, scaled(r, r.frame, t));
     if (t - r.at < FADE_MS) return;
     clearInterval(r.timer!);
     r.timer = null;
@@ -267,6 +276,7 @@ export function frameFor(ep: Endpoint, rgb: Uint8Array): Uint8Array {
   const r = raws.get(baseUrl(ep));
   if (!r || rgb.length < 3) return rgb;
   r.frame = [rgb[0], rgb[1], rgb[2]];
+  r.frameAt = Date.now();
   return scaled(r, rgb);
 }
 
@@ -289,7 +299,7 @@ function powerOf(ep: Endpoint, s: LightState, d: Discovered | null): PowerState 
   // In its DDP mode with its light off: raw mode from before (the site restarted, say).
   const sel = d?.ddpSelect;
   if (sel && sel.value === sel.option) {
-    raws.set(key, { ep, port: d!.ddpPort ?? ESPHOME_DDP_PORT, frame: null, from: bri, at: 0, to: bri, off: false, bri, since: Date.now(), timer: null });
+    raws.set(key, { ep, port: d!.ddpPort ?? ESPHOME_DDP_PORT, frame: null, frameAt: 0, from: bri, at: 0, to: bri, off: false, bri, since: Date.now(), timer: null });
     return { on: true, bri };
   }
   return { on: false, bri };
@@ -346,7 +356,8 @@ export const esphome = {
     if (!d.ok) return d;
     const s = await esphome.lightState(ep, timeoutMs);
     if (!s.ok) return s;
-    if (s.data?.state?.toUpperCase() !== 'ON') await readSelect(ep, d.data, timeoutMs);
+    // Its light off: on only in raw mode, which the site knows of unless it restarted.
+    if (s.data?.state?.toUpperCase() !== 'ON' && !raws.has(baseUrl(ep))) await readSelect(ep, d.data, timeoutMs);
     return done(powerOf(ep, s.data, d.data));
   },
 
@@ -367,9 +378,13 @@ export const esphome = {
    * effect). A light with neither (an ESPHome light that always listens) is taken at its word.
    */
   async live(ep: Endpoint, timeoutMs = 1500): Promise<FetchResult<boolean>> {
-    const d = await discover(ep, true);
+    const d = await discover(ep);
     if (!d.ok) return d;
-    if (d.data.ddpSelect) return done(d.data.ddpSelect.value === d.data.ddpSelect.option);
+    // The select's value as it is now: one small request (the event stream is a heavy one for a bulb).
+    if (d.data.ddpSelect) {
+      await readSelect(ep, d.data, timeoutMs);
+      return done(d.data.ddpSelect.value === d.data.ddpSelect.option);
+    }
     if (d.data.ddpEffect) {
       const s = await esphome.lightState(ep, timeoutMs);
       return s.ok ? done(s.data.effect === d.data.ddpEffect) : s;
@@ -399,7 +414,7 @@ export const esphome = {
         if (r.off) fade(r, r.bri);
       } else {
         const wasOn = lit || sel.value === sel.option;
-        const raw: Raw = { ep, port: d.data.ddpPort ?? ESPHOME_DDP_PORT, frame: null, from: wasOn ? bri : 0, at: Date.now(), to: bri, off: false, bri, since: Date.now(), timer: null };
+        const raw: Raw = { ep, port: d.data.ddpPort ?? ESPHOME_DDP_PORT, frame: null, frameAt: 0, from: wasOn ? bri : 0, at: Date.now(), to: bri, off: false, bri, since: Date.now(), timer: null };
         raws.set(key, raw);
         offUntil.delete(key);
         if (!wasOn) fade(raw, bri);

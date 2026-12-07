@@ -14,7 +14,7 @@ const DDP = 'WLED / DDP';
  * (false: a plain ESPHome light that always takes DDP). The DDP port is the HTTP port's number
  * (UDP), so several can run; the event stream says it (`ddp_port`, not in real ESPHome).
  */
-export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'object-id', select = true }: { name?: string; naming?: 'object-id' | 'name'; select?: boolean } = {}) {
+export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'object-id', select = true, slowMs = 0 }: { name?: string; naming?: 'object-id' | 'name'; select?: boolean; slowMs?: number } = {}) {
   const light = { on: true, bri: 200, rgb: [255, 180, 100] as [number, number, number] };
   const effect = { value: 'None' };
   // `last`: what the bulb shows of the last frame, as KAUF's does: with its light on, scaled so
@@ -50,7 +50,9 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
     ddp.frames.push(ddp.last);
   });
 
-  const server = http.createServer((req, res) => {
+  // `slowMs`: each POST is answered (and takes effect) this late, as a busy bulb's.
+  const server = http.createServer((req, res) => (slowMs && req.method === 'POST' ? setTimeout(() => handle(req, res), slowMs) : handle(req, res)));
+  const handle = (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://x');
     requests.push({ method: req.method ?? 'GET', url: req.url ?? '' });
     const json = (code: number, body: unknown) => {
@@ -92,7 +94,7 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
     }
     res.writeHead(404);
     res.end('Not Found');
-  });
+  };
 
   let ddpPort = 0;
   return new Promise<{ port: number; ddpPort: number; light: typeof light; effect: typeof effect; ddp: typeof ddp; requests: typeof requests; close: () => Promise<void> }>((resolve) => {
