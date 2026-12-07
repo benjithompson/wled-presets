@@ -19,8 +19,12 @@ import { baseUrl, requestJson, type Endpoint, type FetchResult, type PowerState 
 export const ESPHOME_DDP_PORT = 4048;
 /** A KAUF bulb's option of its "Effect" select that has it take DDP (and WLED) packets. */
 const DDP_OPTION = /\bddp\b/i;
-/** What the event stream tells, kept this long before it is read again. */
-const DISCOVER_MS = 10 * 60_000;
+/**
+ * What the event stream tells, kept this long before it is read again. Reading it is heavy for
+ * a busy bulb (it stops answering for seconds), and a path that stops answering (a firmware
+ * update) has it read again anyway (see lightState).
+ */
+const DISCOVER_MS = 6 * 60 * 60_000;
 /** The event stream says every state at once; past this, what came is all there is... */
 const DISCOVER_WAIT_MS = 2500;
 /** ...unless the main light has not come yet: a busy bulb can take ten seconds to say it. */
@@ -54,7 +58,8 @@ const found = new Map<string, Discovered>();
 export function forgetDiscovered() {
   found.clear();
   looking.clear();
-  unready.clear();
+  readying.clear();
+  framesAt.clear();
   for (const key of [...raws.keys()]) stopRaw(key);
   offUntil.clear();
 }
@@ -90,7 +95,8 @@ export function parseEvents(text: string, at = Date.now()): Discovered {
     if (event === 'ping' && typeof data.title === 'string' && data.title.trim()) out.name ??= data.title.trim();
     if (event === 'ping' && Number.isInteger(data.ddp_port) && data.ddp_port > 0 && data.ddp_port < 65536) out.ddpPort = data.ddp_port;
     if (event !== 'state' || typeof data.id !== 'string') continue;
-    const e = entityPath(data.id);
+    // By name where it says one (ESPHome 2025.x warns, in its log, at each request by object id).
+    const e = (typeof data.name_id === 'string' && entityPath(data.name_id)) || entityPath(data.id);
     if (!e) continue;
     const name = typeof data.name === 'string' ? data.name : '';
     // The device's main light. A KAUF bulb has two more, hidden ones first ("Warm RGB", "Cold
@@ -252,10 +258,20 @@ interface Raw {
   timer: ReturnType<typeof setInterval> | null;
 }
 const raws = new Map<string, Raw>();
-/** Lights a stream could not ready (see stream), and when it was last tried. */
-const unready = new Map<string, { at: number; trying: boolean }>();
-/** How often readying a light for frames is tried again while frames come. */
+/** Readying a light for frames (see stream): when it was last tried, whether it runs now, and whether it failed. */
+const readying = new Map<string, { at: number; trying: boolean; failed: boolean }>();
+/** How often readying a light for frames is tried again while frames come and it is not in raw mode. */
 const RETRY_MS = 3000;
+/** When each light last got a frame. */
+const framesAt = new Map<string, number>();
+/** Frames came this recently: the light is streaming. */
+const STREAMING_MS = 3000;
+let note: (level: 'info' | 'warn', msg: string) => void = () => {};
+/** Where what happens to ESPHome lights is logged (the app's log). */
+export function onEsphomeNote(fn: typeof note) {
+  note = fn;
+}
+const nameOf = (ep: Endpoint) => (ep as { name?: string }).name ?? ep.host;
 /** Lights switched off from DDP mode a moment ago: off, whatever their select still says. */
 const offUntil = new Map<string, number>();
 let out: RealtimeOut | null = null;
@@ -322,15 +338,17 @@ function noneOption(d: Discovered): string | null {
  */
 export function frameFor(ep: Endpoint, rgb: Uint8Array): Uint8Array {
   const key = baseUrl(ep);
+  const now = Date.now();
+  framesAt.set(key, now);
   const r = raws.get(key);
   if (!r) {
-    // Readying it for frames failed (a busy bulb drops requests): again, now and then, while frames come.
-    const w = unready.get(key);
-    if (w && !w.trying && Date.now() - w.at > RETRY_MS) {
-      w.trying = true;
-      w.at = Date.now();
-      void esphome.stream(ep).finally(() => (w.trying = false));
-    }
+    // A KAUF light that gets frames and is not in raw mode (readying it failed, as a busy bulb
+    // drops requests, or its light was switched on since): readied again, now and then, while
+    // frames come. Otherwise it scales each frame to its own brightness. Not just after it was
+    // switched off (its last frames may still come).
+    const w = readying.get(key);
+    const ready = found.get(key)?.ddpSelect && (offUntil.get(key) ?? 0) <= now && (!w || (!w.trying && now - w.at > RETRY_MS));
+    if (ready) void esphome.stream(ep);
     return rgb;
   }
   if (rgb.length < 3) return rgb;
@@ -357,11 +375,16 @@ function powerOf(ep: Endpoint, s: LightState, d: Discovered | null): PowerState 
       return { on: !r.off, bri: r.bri };
     }
     // Switched on somewhere else, with no frames: it shows its own light again.
-    if (r) stopRaw(key);
+    if (r) {
+      stopRaw(key);
+      note('info', `"${nameOf(ep)}" was switched on outside this app: it shows its own light (DDP frames are scaled to it until the next stream)`);
+    }
     return { on, bri };
   }
   if (r) return { on: !r.off, bri: r.bri };
   if ((offUntil.get(key) ?? 0) > Date.now()) return { on: false, bri };
+  // Frames come, and it is being readied for them (see frameFor): on, not switched off somewhere else.
+  if (d?.ddpSelect && Date.now() - (framesAt.get(key) ?? 0) < STREAMING_MS) return { on: true, bri };
   // In its DDP mode with its light off: raw mode from before (the site restarted, say).
   const sel = d?.ddpSelect;
   if (sel && sel.value === sel.option) {
@@ -465,11 +488,21 @@ export const esphome = {
    */
   async stream(ep: Endpoint): Promise<FetchResult<unknown>> {
     const key = baseUrl(ep);
-    const r = await esphome.readyForFrames(ep);
-    // A light with a DDP select that is not in raw mode now is tried again (see frameFor).
-    const sel = found.get(key)?.ddpSelect;
-    if (r.ok && (!sel || raws.has(key))) unready.delete(key);
-    else if (!unready.has(key)) unready.set(key, { at: Date.now(), trying: false });
+    const w = readying.get(key) ?? { at: 0, trying: false, failed: false };
+    readying.set(key, w);
+    w.at = Date.now();
+    w.trying = true;
+    let r: FetchResult<unknown>;
+    try {
+      r = await esphome.readyForFrames(ep);
+    } finally {
+      w.trying = false;
+    }
+    // A light with a DDP select that is not in raw mode now is tried again while frames come (see frameFor).
+    const failed = !r.ok || (!!found.get(key)?.ddpSelect && !raws.has(key));
+    if (failed && !w.failed) note('warn', `"${nameOf(ep)}" did not switch to its raw DDP mode (${r.ok ? 'no answer' : r.error}): trying again every ${RETRY_MS / 1000} s while it gets frames`);
+    else if (!failed && w.failed) note('info', `"${nameOf(ep)}" is in its raw DDP mode now`);
+    w.failed = failed;
     return r;
   },
 

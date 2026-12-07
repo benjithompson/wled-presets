@@ -405,7 +405,8 @@ export class Lights {
       const next: Status = r.ok
         ? { online: true, misses, info: r.data.info, lastSeen: new Date().toISOString() }
         : // Offline only after two missed checks in a row, so one slow answer does not flash "offline".
-          { online: prev?.online === true && misses < 2, misses, info: prev?.info ?? null, lastSeen: prev?.lastSeen ?? null };
+          // Three for an ESPHome light: a bulb on Wi-Fi that gets frames stops answering for seconds now and then.
+          { online: prev?.online === true && misses < (d.kind === 'esphome' ? 3 : 2), misses, info: prev?.info ?? null, lastSeen: prev?.lastSeen ?? null };
       if (!prev || prev.online !== next.online) changed = true;
       this.status.set(d.id, next);
       this.live = null;

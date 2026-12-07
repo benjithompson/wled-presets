@@ -75,8 +75,8 @@ describe('ESPHome events', () => {
         ''
       ].join('\n')
     );
-    expect(d.light).toEqual({ path: 'light/kauf_bulb_59593c', name: 'Kauf Bulb 59593c' });
-    expect(d.ddpSelect).toMatchObject({ path: 'select/effect', value: 'WLED / DDP', options: ['None', 'WLED / DDP'] });
+    expect(d.light).toEqual({ path: 'light/Kauf%20Bulb%2059593c', name: 'Kauf Bulb 59593c' });
+    expect(d.ddpSelect).toMatchObject({ path: 'select/Effect', value: 'WLED / DDP', options: ['None', 'WLED / DDP'] });
   });
 
   it('reads entity ids into paths', () => {
@@ -306,6 +306,59 @@ describe('frames to an ESPHome light', () => {
       sender.close();
     }
   });
+
+  it('go back to raw mode when raw mode ended while frames still come (a color, say)', async () => {
+    mock = await startMockEsphome(0);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const info = await wled.info(ep, 4000);
+    const d = device(mock, info.ok ? info.data : null);
+    const sender = new LightSender();
+    try {
+      const m = mock;
+      let n = 0;
+      const timer = setInterval(() => sender.send(d, new Uint8Array([200, 40, 10 + (n++ % 9)])), 30);
+      try {
+        await until(() => m.ddp.raw && m.ddp.shown > 3);
+        // A color: its light on, showing it, out of raw mode. The frames go on.
+        expect((await wled.applyColor(ep, [0, 0, 255], 90)).ok).toBe(true);
+        expect(m.light.on).toBe(true);
+        await until(() => !m.light.on && m.ddp.raw, 6000);
+        expect(m.effect.value).toBe('WLED / DDP');
+      } finally {
+        clearInterval(timer);
+      }
+    } finally {
+      sender.close();
+    }
+  }, 10000);
+
+  it('a light getting frames is on while it is readied for them, not switched off somewhere else', async () => {
+    mock = await startMockEsphome(0);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const info = await wled.info(ep, 4000);
+    const d = device(mock, info.ok ? info.data : null);
+    const m = mock;
+    // Its light off, not in its DDP mode, and the bulb refuses the first switches to it.
+    m.light.on = false;
+    m.failNext.push('/select/effect/set', '/select/effect/set', '/select/effect/set');
+    const sender = new LightSender();
+    try {
+      let n = 0;
+      const timer = setInterval(() => sender.send(d, new Uint8Array([200, 40, 10 + (n++ % 9)])), 30);
+      try {
+        await until(() => m.requests.some((r) => r.url.startsWith('/select/effect/set')));
+        await wait(500);
+        expect(m.effect.value).not.toBe('WLED / DDP');
+        const p = await wled.infoAndPower(ep);
+        expect(p.ok && p.data.power?.on).toBe(true);
+        await until(() => m.ddp.raw, 9000);
+      } finally {
+        clearInterval(timer);
+      }
+    } finally {
+      sender.close();
+    }
+  }, 15000);
 
   it('a light found in its DDP mode with its light off is on (the site restarted while it streamed)', async () => {
     mock = await startMockEsphome(0);
