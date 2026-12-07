@@ -21,6 +21,8 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
   // the brightest channel is the light's brightness; with it off, as it came (raw).
   const ddp = { packets: 0, shown: 0, last: [0, 0, 0] as [number, number, number], raw: false, frames: [] as [number, number, number][] };
   const requests: { method: string; url: string }[] = [];
+  /** Paths whose next POST fails (500), once each: a bulb that drops a request. */
+  const failNext: string[] = [];
   const lightId = naming === 'name' ? `light/${name}` : 'light-kauf_bulb';
   const selectId = naming === 'name' ? 'select/Effect' : 'select-effect';
   const lightPath = naming === 'name' ? `/light/${encodeURIComponent(name)}` : '/light/kauf_bulb';
@@ -55,6 +57,12 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
   const handle = (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://x');
     requests.push({ method: req.method ?? 'GET', url: req.url ?? '' });
+    const fail = req.method === 'POST' ? failNext.indexOf(url.pathname) : -1;
+    if (fail >= 0) {
+      failNext.splice(fail, 1);
+      res.writeHead(500);
+      return res.end();
+    }
     const json = (code: number, body: unknown) => {
       res.writeHead(code, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
@@ -98,7 +106,7 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
   };
 
   let ddpPort = 0;
-  return new Promise<{ port: number; ddpPort: number; light: typeof light; effect: typeof effect; ddp: typeof ddp; requests: typeof requests; close: () => Promise<void> }>((resolve) => {
+  return new Promise<{ port: number; ddpPort: number; light: typeof light; effect: typeof effect; ddp: typeof ddp; requests: typeof requests; failNext: string[]; close: () => Promise<void> }>((resolve) => {
     server.listen(port, '127.0.0.1', () => {
       const actual = (server.address() as { port: number }).port;
       udp.bind(actual, '127.0.0.1', () => {
@@ -110,6 +118,7 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
           effect,
           ddp,
           requests,
+          failNext,
           close: () =>
             new Promise<void>((done) => {
               udp.close();

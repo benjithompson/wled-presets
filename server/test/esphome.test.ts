@@ -262,6 +262,24 @@ describe('frames to an ESPHome light', () => {
     }
   });
 
+  it('ready the light again while frames come, when readying it failed', async () => {
+    mock = await startMockEsphome(0);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const info = await wled.info(ep, 4000);
+    const d = device(mock, info.ok ? info.data : null);
+    // The bulb refuses the first switch to its DDP mode.
+    const m = mock;
+    m.failNext.push('/select/effect/set');
+    const sender = new LightSender();
+    try {
+      await sendUntil(sender, d, [200, 40, 10], () => m.ddp.raw && m.ddp.shown > 3);
+      expect(m.effect.value).toBe('WLED / DDP');
+      expect(m.light.on).toBe(false);
+    } finally {
+      sender.close();
+    }
+  }, 10000);
+
   it('switch the light off again when it is on while frames come (the request was lost)', async () => {
     mock = await startMockEsphome(0);
     const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };

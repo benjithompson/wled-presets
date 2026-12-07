@@ -54,6 +54,7 @@ const found = new Map<string, Discovered>();
 export function forgetDiscovered() {
   found.clear();
   looking.clear();
+  unready.clear();
   for (const key of [...raws.keys()]) stopRaw(key);
   offUntil.clear();
 }
@@ -251,6 +252,10 @@ interface Raw {
   timer: ReturnType<typeof setInterval> | null;
 }
 const raws = new Map<string, Raw>();
+/** Lights a stream could not ready (see stream), and when it was last tried. */
+const unready = new Map<string, { at: number; trying: boolean }>();
+/** How often readying a light for frames is tried again while frames come. */
+const RETRY_MS = 3000;
 /** Lights switched off from DDP mode a moment ago: off, whatever their select still says. */
 const offUntil = new Map<string, number>();
 let out: RealtimeOut | null = null;
@@ -316,8 +321,19 @@ function noneOption(d: Discovered): string | null {
  * light's level. It is noted, so a fade has it to show while no frame comes.
  */
 export function frameFor(ep: Endpoint, rgb: Uint8Array): Uint8Array {
-  const r = raws.get(baseUrl(ep));
-  if (!r || rgb.length < 3) return rgb;
+  const key = baseUrl(ep);
+  const r = raws.get(key);
+  if (!r) {
+    // Readying it for frames failed (a busy bulb drops requests): again, now and then, while frames come.
+    const w = unready.get(key);
+    if (w && !w.trying && Date.now() - w.at > RETRY_MS) {
+      w.trying = true;
+      w.at = Date.now();
+      void esphome.stream(ep).finally(() => (w.trying = false));
+    }
+    return rgb;
+  }
+  if (rgb.length < 3) return rgb;
   r.frame = [rgb[0], rgb[1], rgb[2]];
   r.frameAt = Date.now();
   return scaled(r, rgb);
@@ -448,6 +464,16 @@ export const esphome = {
    * the light's DDP effect, or the light on.
    */
   async stream(ep: Endpoint): Promise<FetchResult<unknown>> {
+    const key = baseUrl(ep);
+    const r = await esphome.readyForFrames(ep);
+    // A light with a DDP select that is not in raw mode now is tried again (see frameFor).
+    const sel = found.get(key)?.ddpSelect;
+    if (r.ok && (!sel || raws.has(key))) unready.delete(key);
+    else if (!unready.has(key)) unready.set(key, { at: Date.now(), trying: false });
+    return r;
+  },
+
+  async readyForFrames(ep: Endpoint): Promise<FetchResult<unknown>> {
     const d = await discover(ep);
     if (!d.ok) return d;
     const key = baseUrl(ep);
@@ -471,10 +497,16 @@ export const esphome = {
       }
       // Set every time: the bulb takes it only as it is set (a bulb just restarted shows it, but may not be in it).
       const m = await post(ep, sel.path, 'set', { option: sel.option });
-      if (!m.ok) return m;
+      if (!m.ok) {
+        // Not in its DDP mode: no raw mode yet (see frameFor, which tries again).
+        stopRaw(key);
+        return m;
+      }
       sel.value = sel.option;
-      if (lit) return post(ep, d.data.light!.path, 'turn_off', { transition: 0 });
-      return done(null);
+      if (!lit) return done(null);
+      const off = await post(ep, d.data.light!.path, 'turn_off', { transition: 0 });
+      if (!off.ok) stopRaw(key);
+      return off;
     }
     if (d.data.ddpEffect) return post(ep, d.data.light!.path, 'turn_on', { effect: d.data.ddpEffect });
     if (!lit) return post(ep, d.data.light!.path, 'turn_on', { transition: FADE_S });
