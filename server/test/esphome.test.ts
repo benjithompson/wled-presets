@@ -8,7 +8,7 @@ import { createAuth } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { openDatabase } from '../src/db.ts';
 import { Bus } from '../src/events.ts';
-import { entityPath, forgetDiscovered, parseEvents } from '../src/esphome.ts';
+import { entityPath, forgetDiscovered, noteFrame, parseEvents } from '../src/esphome.ts';
 import { LightSender, type DeviceTarget } from '../src/lightSender.ts';
 import { Lights } from '../src/lights.ts';
 import { wled } from '../src/wled.ts';
@@ -91,6 +91,22 @@ describe.each(['object-id', 'name'] as const)('an ESPHome light named by %s', (n
     expect(mock.requests.some((r) => r.url.startsWith('/json'))).toBe(false);
   });
 
+  it('fades when switched, and takes frames at once', async () => {
+    mock = await startMockEsphome(0, { naming });
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const last = () => decodeURIComponent(mock!.requests.at(-1)!.url);
+    expect((await wled.power(ep, false)).ok).toBe(true);
+    expect(last()).toMatch(/\/turn_off\?transition=0\.7$/);
+    expect((await wled.brightness(ep, 90)).ok).toBe(true);
+    expect(last()).toMatch(/\/turn_on\?brightness=90&transition=0\.7$/);
+    expect((await wled.setState(ep, { on: true, seg: { id: 0, i: ['ff0000'] } })).ok).toBe(true);
+    expect(last()).toMatch(/r=255&g=0&b=0&transition=0$/);
+    // Nothing for the light (WLED's real-time override): nothing is sent.
+    const n = mock.requests.length;
+    expect((await wled.setState(ep, { lor: 1 })).ok).toBe(true);
+    expect(mock.requests.length).toBe(n);
+  });
+
   it('is live only in its DDP mode, which a stream switches on', async () => {
     mock = await startMockEsphome(0, { naming });
     const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
@@ -126,9 +142,35 @@ describe('frames to an ESPHome light', () => {
       expect(m.ddp.last.slice(0, 2)).toEqual([200, 40]);
       // Nothing went over HTTP as a frame.
       expect(m.requests.filter((r) => r.url.includes('turn_on') && r.url.includes('r=')).length).toBe(0);
+      // Switched off, it fades from the frame it shows.
+      expect((await wled.power(d, false)).ok).toBe(true);
+      expect(m.requests.slice(-2).map((r) => r.url.replace(/^\/light\/kauf_bulb\//, ''))).toEqual([expect.stringMatching(/^turn_on\?r=200&g=40&b=1[01]&transition=0$/), 'turn_off?transition=0.7']);
     } finally {
       sender.close();
     }
+  });
+
+  it('fade out from the color they show, and change brightness in it', async () => {
+    mock = await startMockEsphome(0);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const urls = () => mock!.requests.filter((r) => r.method === 'POST').map((r) => decodeURIComponent(r.url).replace(/^\/light\/kauf_bulb\//, ''));
+    noteFrame(ep, new Uint8Array([200, 40, 10, 0, 0, 0]));
+    expect((await wled.brightness(ep, 60)).ok).toBe(true);
+    noteFrame(ep, new Uint8Array([90, 0, 30]));
+    expect((await wled.power(ep, false)).ok).toBe(true);
+    // Once off, it shows no frame: it fades in to its own color.
+    expect((await wled.power(ep, true, 120)).ok).toBe(true);
+    // A black frame shows as off: nothing to fade from.
+    noteFrame(ep, new Uint8Array([0, 0, 0]));
+    expect((await wled.power(ep, false)).ok).toBe(true);
+    expect(urls()).toEqual([
+      'turn_on?brightness=60&r=200&g=40&b=10&transition=0',
+      'turn_on?r=90&g=0&b=30&transition=0',
+      'turn_off?transition=0.7',
+      'turn_on?brightness=120&transition=0.7',
+      'turn_off?transition=0.7'
+    ]);
+    expect(mock.light).toMatchObject({ on: false, bri: 120, rgb: [90, 0, 30] });
   });
 
   it('a light switched off is switched on for them, and off again after', async () => {

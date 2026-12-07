@@ -3,6 +3,7 @@ import { MAX_FPS, sendFps } from './ledTiming.ts';
 import { DDP_PORT, RealtimeOut } from './realtime.ts';
 import { FrameRateHold, type DeviceCheck } from './frameRateHold.ts';
 import { wled } from './wled.ts';
+import { noteFrame } from './esphome.ts';
 
 /** A pixel whose brightest channel is below this is sent as off. */
 export const MIN_PIXEL = 16;
@@ -168,6 +169,7 @@ export class LightSender {
       if (fps < this.clockHz && now - link.sentAt < 1000 / fps - 4) return;
     }
     const sent = link.mode === 'http' ? this.sendHttp(d, link, rgb) : (this.udp.sendDdp(d.host, d.info?.ddpport ?? DDP_PORT, rgb), true);
+    if (sent && link.mode !== 'http' && d.kind === 'esphome') noteFrame(d, rgb);
     if (!sent) return;
     link.sentAt = now;
     link.count++;
