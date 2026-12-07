@@ -184,7 +184,7 @@ describe('frames to an ESPHome light', () => {
     }
   });
 
-  it('go over DDP from a slow bulb too, and are never held back', async () => {
+  it('go over DDP from a slow bulb too, at most 30 a second, fewer while it answers slowly', async () => {
     // Its DDP mode takes longer than the sender waits before it asks whether frames show.
     mock = await startMockEsphome(0, { slowMs: 500 });
     const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
@@ -197,10 +197,11 @@ describe('frames to an ESPHome light', () => {
       await wait(300);
       expect(sender.status('bulb')?.mode).toBe('udp');
       expect(m.requests.filter((r) => r.url.includes('turn_on')).length).toBe(0);
-      // A slow answer to a check while it gets frames: still every frame.
+      expect(sender.rate(d)).toBe(30);
+      // A slow answer to a check while it gets frames: fewer.
       sender.send(d, new Uint8Array([20, 201, 40]));
       sender.checked(d, { ok: true, ms: 5000 });
-      expect(sender.rate(d)).toBe(60);
+      expect(sender.rate(d)).toBe(20);
     } finally {
       sender.close();
     }
@@ -241,6 +242,33 @@ describe('frames to an ESPHome light', () => {
       expect(fading.some((v) => v > 10 && v < 40)).toBe(true);
       const off = await wled.infoAndPower(ep);
       expect(off.ok && off.data.power?.on).toBe(false);
+    } finally {
+      sender.close();
+    }
+  });
+
+  it('switch the light off again when it is on while frames come (the request was lost)', async () => {
+    mock = await startMockEsphome(0);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const info = await wled.info(ep, 4000);
+    const d = device(mock, info.ok ? info.data : null);
+    const sender = new LightSender();
+    try {
+      const m = mock;
+      let n = 0;
+      const timer = setInterval(() => sender.send(d, new Uint8Array([200, 40, 10 + (n++ % 9)])), 30);
+      try {
+        await until(() => m.ddp.raw && m.ddp.shown > 3);
+        // Lost: its light is on again, past the moment raw mode began.
+        await wait(3100);
+        m.light.on = true;
+        const p = await wled.infoAndPower(ep);
+        expect(p.ok && p.data.power?.on).toBe(true);
+        await until(() => !m.light.on);
+        await until(() => m.ddp.raw);
+      } finally {
+        clearInterval(timer);
+      }
     } finally {
       sender.close();
     }

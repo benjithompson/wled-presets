@@ -175,7 +175,7 @@ interface LightState {
 export const FADE_S = 1;
 const FADE_MS = FADE_S * 1000;
 /** How often a fade's frame goes out while nothing else sends one. */
-const FADE_STEP_MS = 25;
+const FADE_STEP_MS = 1000 / 30;
 
 /**
  * KAUF's bulb in its DDP mode shows each frame in one of two ways:
@@ -288,9 +288,16 @@ function powerOf(ep: Endpoint, s: LightState, d: Discovered | null): PowerState 
   const bri = Math.max(1, Math.min(255, Math.round(s.brightness ?? 255)));
   const r = raws.get(key);
   if (on) {
-    // Switched on somewhere else: the bulb scales frames itself again. (Just after raw mode
-    // began, the report is from before its light went off.)
+    // Just after raw mode began, the report is from before its light went off.
     if (r && Date.now() - r.since < 3000) return { on: !r.off, bri: r.bri };
+    // Frames still come: switching its light off did not take (a busy bulb drops requests).
+    // Again, or the bulb scales them to its own brightness.
+    if (r && Date.now() - r.frameAt < 3000 && d?.light) {
+      r.since = Date.now();
+      void post(ep, d.light.path, 'turn_off', { transition: 0 });
+      return { on: !r.off, bri: r.bri };
+    }
+    // Switched on somewhere else, with no frames: it shows its own light again.
     if (r) stopRaw(key);
     return { on, bri };
   }
