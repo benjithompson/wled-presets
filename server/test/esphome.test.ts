@@ -8,7 +8,7 @@ import { createAuth } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { openDatabase } from '../src/db.ts';
 import { Bus } from '../src/events.ts';
-import { entityPath, forgetDiscovered, noteFrame, parseEvents } from '../src/esphome.ts';
+import { entityPath, forgetDiscovered, parseEvents } from '../src/esphome.ts';
 import { LightSender, type DeviceTarget } from '../src/lightSender.ts';
 import { Lights } from '../src/lights.ts';
 import { wled } from '../src/wled.ts';
@@ -96,9 +96,9 @@ describe.each(['object-id', 'name'] as const)('an ESPHome light named by %s', (n
     const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
     const last = () => decodeURIComponent(mock!.requests.at(-1)!.url);
     expect((await wled.power(ep, false)).ok).toBe(true);
-    expect(last()).toMatch(/\/turn_off\?transition=0\.7$/);
+    expect(last()).toMatch(/\/turn_off\?transition=1$/);
     expect((await wled.brightness(ep, 90)).ok).toBe(true);
-    expect(last()).toMatch(/\/turn_on\?brightness=90&transition=0\.7$/);
+    expect(last()).toMatch(/\/turn_on\?brightness=90&transition=1$/);
     expect((await wled.setState(ep, { on: true, seg: { id: 0, i: ['ff0000'] } })).ok).toBe(true);
     expect(last()).toMatch(/r=255&g=0&b=0&transition=0$/);
     // Nothing for the light (WLED's real-time override): nothing is sent.
@@ -122,55 +122,131 @@ describe.each(['object-id', 'name'] as const)('an ESPHome light named by %s', (n
 describe('frames to an ESPHome light', () => {
   const device = (m: Mock, info: DeviceTarget['info']): DeviceTarget => ({ id: 'bulb', name: 'Porch bulb', host: '127.0.0.1', port: m.port, enabled: true, kind: 'esphome', info });
 
-  it('go over DDP once its DDP mode is on, and it shows the first LED', async () => {
+  /** A sender sending `rgb` (a changing color: one the light shows is not sent again for a second), until `ok`. */
+  async function sendUntil(sender: LightSender, d: DeviceTarget, rgb: number[], ok: () => boolean) {
+    let n = 0;
+    const timer = setInterval(() => sender.send(d, new Uint8Array([rgb[0], rgb[1], rgb[2] + (n++ % 2)])), 30);
+    try {
+      await until(ok);
+    } finally {
+      clearInterval(timer);
+    }
+  }
+  const settle = async (m: Mock) => {
+    // Until no frame came for a while: a fade is over.
+    let n = -1;
+    while (n !== m.ddp.frames.length) {
+      n = m.ddp.frames.length;
+      await wait(150);
+    }
+  };
+
+  it('go over DDP in raw mode, at the light’s brightness: its DDP mode on, its light off', async () => {
     mock = await startMockEsphome(0);
-    const info = await wled.info({ host: '127.0.0.1', port: mock.port, kind: 'esphome' }, 4000);
-    expect(info.ok).toBe(true);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const info = await wled.info(ep, 4000);
     const d = device(mock, info.ok ? info.data : null);
     const sender = new LightSender();
     try {
       const m = mock;
-      // A changing color: a frame the light already shows is not sent again for a second.
-      let n = 0;
-      const timer = setInterval(() => sender.send(d, new Uint8Array([200, 40, 10 + (n++ % 2)])), 30);
-      try {
-        await until(() => m.ddp.shown > 3 && sender.status('bulb')?.mode === 'udp');
-      } finally {
-        clearInterval(timer);
-      }
+      await sendUntil(sender, d, [200, 40, 10], () => m.ddp.raw && m.ddp.shown > 3 && sender.status('bulb')?.mode === 'udp');
       expect(m.effect.value).toBe('WLED / DDP');
-      expect(m.ddp.last.slice(0, 2)).toEqual([200, 40]);
+      expect(m.light.on).toBe(false);
+      // At its brightness, 200: as the light showed it.
+      expect(m.ddp.last.slice(0, 2)).toEqual([157, 31]);
       // Nothing went over HTTP as a frame.
-      expect(m.requests.filter((r) => r.url.includes('turn_on') && r.url.includes('r=')).length).toBe(0);
-      // Switched off, it fades from the frame it shows.
-      expect((await wled.power(d, false)).ok).toBe(true);
-      expect(m.requests.slice(-2).map((r) => r.url.replace(/^\/light\/kauf_bulb\//, ''))).toEqual([expect.stringMatching(/^turn_on\?r=200&g=40&b=1[01]&transition=0$/), 'turn_off?transition=0.7']);
+      expect(m.requests.filter((r) => r.url.includes('turn_on')).length).toBe(0);
+      // On, as the site counts it, at its brightness.
+      const p = await wled.infoAndPower(ep);
+      expect(p.ok && p.data.power).toEqual({ on: true, bri: 200 });
     } finally {
       sender.close();
     }
   });
 
-  it('fade out from the color they show, and change brightness in it', async () => {
+  it('dim and fade out smoothly in raw mode, then its DDP mode goes off', async () => {
     mock = await startMockEsphome(0);
     const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
-    const urls = () => mock!.requests.filter((r) => r.method === 'POST').map((r) => decodeURIComponent(r.url).replace(/^\/light\/kauf_bulb\//, ''));
-    noteFrame(ep, new Uint8Array([200, 40, 10, 0, 0, 0]));
-    expect((await wled.brightness(ep, 60)).ok).toBe(true);
-    noteFrame(ep, new Uint8Array([90, 0, 30]));
+    const info = await wled.info(ep, 4000);
+    const d = device(mock, info.ok ? info.data : null);
+    const sender = new LightSender();
+    try {
+      const m = mock;
+      await sendUntil(sender, d, [255, 0, 0], () => m.ddp.raw && m.ddp.shown > 3);
+      await settle(m);
+      const before = m.requests.length;
+
+      // Dimmer: a fade of the frames over a second, with no request to the light.
+      m.ddp.frames.length = 0;
+      expect((await wled.brightness(ep, 50)).ok).toBe(true);
+      await settle(m);
+      const reds = m.ddp.frames.map((f) => f[0]);
+      expect(reds.length).toBeGreaterThan(10);
+      expect(reds.every((v, i) => i === 0 || v <= reds[i - 1])).toBe(true);
+      expect(reds.some((v) => v > 60 && v < 180)).toBe(true);
+      expect(m.ddp.last).toEqual([50, 0, 0]);
+      expect(m.requests.length).toBe(before);
+      const p = await wled.infoAndPower(ep);
+      expect(p.ok && p.data.power).toEqual({ on: true, bri: 50 });
+
+      // Off: a fade to dark, then its DDP mode off.
+      m.ddp.frames.length = 0;
+      expect((await wled.power(ep, false)).ok).toBe(true);
+      await until(() => m.effect.value === 'None');
+      const fading = m.ddp.frames.map((f) => f[0]);
+      expect(fading.length).toBeGreaterThan(10);
+      expect(fading.at(-1)).toBe(0);
+      expect(fading.some((v) => v > 10 && v < 40)).toBe(true);
+      const off = await wled.infoAndPower(ep);
+      expect(off.ok && off.data.power?.on).toBe(false);
+    } finally {
+      sender.close();
+    }
+  });
+
+  it('a light found in its DDP mode with its light off is on (the site restarted while it streamed)', async () => {
+    mock = await startMockEsphome(0);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    mock.light.on = false;
+    const off = await wled.infoAndPower(ep);
+    expect(off.ok && off.data.power).toEqual({ on: false, bri: 200 });
+    mock.effect.value = 'WLED / DDP';
+    const on = await wled.infoAndPower(ep);
+    expect(on.ok && on.data.power).toEqual({ on: true, bri: 200 });
+    // A color ends it: the light shows the color.
+    expect((await wled.applyColor(ep, [0, 0, 255], 90)).ok).toBe(true);
+    expect(mock.light).toMatchObject({ on: true, bri: 90, rgb: [0, 0, 255] });
+  });
+
+  it('switched off showing its own color in its DDP mode, it fades, then the mode goes off', async () => {
+    mock = await startMockEsphome(0);
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    mock.effect.value = 'WLED / DDP';
     expect((await wled.power(ep, false)).ok).toBe(true);
-    // Once off, it shows no frame: it fades in to its own color.
-    expect((await wled.power(ep, true, 120)).ok).toBe(true);
-    // A black frame shows as off: nothing to fade from.
-    noteFrame(ep, new Uint8Array([0, 0, 0]));
-    expect((await wled.power(ep, false)).ok).toBe(true);
-    expect(urls()).toEqual([
-      'turn_on?brightness=60&r=200&g=40&b=10&transition=0',
-      'turn_on?r=90&g=0&b=30&transition=0',
-      'turn_off?transition=0.7',
-      'turn_on?brightness=120&transition=0.7',
-      'turn_off?transition=0.7'
-    ]);
-    expect(mock.light).toMatchObject({ on: false, bri: 120, rgb: [90, 0, 30] });
+    expect(mock.requests.at(-1)?.url).toMatch(/turn_off\?transition=1$/);
+    // Off meanwhile, though its light off and its DDP mode on would count as on.
+    const p = await wled.infoAndPower(ep);
+    expect(p.ok && p.data.power?.on).toBe(false);
+    await until(() => mock!.effect.value === 'None');
+  });
+
+  it('a raw-mode light switched off fades in for frames, and out after', async () => {
+    mock = await startMockEsphome(0);
+    mock.light.on = false;
+    const info = await wled.info({ host: '127.0.0.1', port: mock.port, kind: 'esphome' }, 4000);
+    const d = { ...device(mock, info.ok ? info.data : null), switchedOff: true, enabled: false };
+    const sender = new LightSender();
+    try {
+      const m = mock;
+      await sendUntil(sender, d, [0, 0, 255], () => m.ddp.raw && m.ddp.last[2] > 190);
+      // From dark.
+      expect(m.ddp.frames.some((f) => f[2] > 0 && f[2] < 120)).toBe(true);
+      sender.end(d);
+      await until(() => m.effect.value === 'None');
+      expect(m.ddp.last).toEqual([0, 0, 0]);
+    } finally {
+      sender.close();
+    }
   });
 
   it('a light switched off is switched on for them, and off again after', async () => {

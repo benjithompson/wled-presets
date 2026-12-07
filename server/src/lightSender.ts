@@ -3,7 +3,7 @@ import { MAX_FPS, sendFps } from './ledTiming.ts';
 import { DDP_PORT, RealtimeOut } from './realtime.ts';
 import { FrameRateHold, type DeviceCheck } from './frameRateHold.ts';
 import { wled } from './wled.ts';
-import { noteFrame } from './esphome.ts';
+import { frameFor } from './esphome.ts';
 
 /** A pixel whose brightest channel is below this is sent as off. */
 export const MIN_PIXEL = 16;
@@ -168,8 +168,8 @@ export class LightSender {
       const fps = this.rate(d);
       if (fps < this.clockHz && now - link.sentAt < 1000 / fps - 4) return;
     }
-    const sent = link.mode === 'http' ? this.sendHttp(d, link, rgb) : (this.udp.sendDdp(d.host, d.info?.ddpport ?? DDP_PORT, rgb), true);
-    if (sent && link.mode !== 'http' && d.kind === 'esphome') noteFrame(d, rgb);
+    // An ESPHome light: at its level (see esphome.ts Raw).
+    const sent = link.mode === 'http' ? this.sendHttp(d, link, rgb) : (this.udp.sendDdp(d.host, d.info?.ddpport ?? DDP_PORT, d.kind === 'esphome' ? frameFor(d, rgb) : rgb), true);
     if (!sent) return;
     link.sentAt = now;
     link.count++;
@@ -339,9 +339,14 @@ export class LightSender {
       const s = await wled.state(d);
       on = s.ok ? s.data.on !== false : true;
     }
-    if (!on && this.links.get(d.id) === link) await wled.setState(d, { on: true }, 1500);
+    // An ESPHome light: its stream switches it on, fading in (see esphome.ts stream).
+    if (!on && d.kind !== 'esphome' && this.links.get(d.id) === link) await wled.setState(d, { on: true }, 1500);
     // An ESPHome light shows DDP only in its DDP mode (WLED: nothing to do).
-    if (this.links.get(d.id) === link) await wled.stream(d);
+    if (this.links.get(d.id) === link) {
+      await wled.stream(d);
+      // Its first frames may have come before it was ready: the next one goes at once.
+      if (d.kind === 'esphome') link.sentAt = 0;
+    }
   }
 
   /**
