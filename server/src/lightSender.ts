@@ -188,15 +188,17 @@ export class LightSender {
     if (!link || Date.now() - link.lastFrame >= IDLE_MS) return null;
     if (link.mode === 'http') return { fps: HTTP_FPS, held: false };
     const fps = this.rate(d);
-    return { fps: Math.round(fps * 10) / 10, held: fps < sendFps(d.info, this.maxFps, this.clockHz) };
+    const most = d.kind === 'esphome' ? Math.min(this.maxFps, ESPHOME_MAX_FPS) : this.maxFps;
+    return { fps: Math.round(fps * 10) / 10, held: fps < sendFps(d.info, most, this.clockHz) };
   }
 
   /** The frames a second this device is sent while it gets frames: its strip's, the admin's limit, or its hold. */
   rate(d: DeviceTarget): number {
     // An ESPHome light (a KAUF bulb, an ESP8266 on Wi-Fi) at 60 drops packets, its web
-    // server's too, and goes offline: it gets at most ESPHOME_MAX_FPS, and less when it is slow.
-    const cap = d.kind === 'esphome' ? Math.min(this.maxFps, ESPHOME_MAX_FPS) : this.maxFps;
-    return sendFps(d.info, Math.min(cap, this.hold.limit(d.id)), this.clockHz);
+    // server's too, and goes offline: it gets at most ESPHOME_MAX_FPS. It is not held to fewer
+    // when it answers slowly (see checked).
+    if (d.kind === 'esphome') return sendFps(d.info, Math.min(this.maxFps, ESPHOME_MAX_FPS), this.clockHz);
+    return sendFps(d.info, Math.min(this.maxFps, this.hold.limit(d.id)), this.clockHz);
   }
 
   /**
@@ -216,6 +218,10 @@ export class LightSender {
       link.count = 0;
       link.countFrom = now;
     }
+    // An ESPHome light that answers slowly is on a weak Wi-Fi link: its answers are lost over
+    // the air, as many at 12 frames a second as at 30 (measured on KAUF bulbs at -76 dBm), so
+    // fewer frames would only make it less smooth.
+    if (d.kind === 'esphome') return;
     const change = this.hold.checked(d.id, d.name, c, sending, this.maxFps, this.clockHz, sent);
     if (change) this.log(change.includes('behind') ? 'warn' : 'info', change);
   }

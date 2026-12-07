@@ -184,7 +184,7 @@ describe('frames to an ESPHome light', () => {
     }
   });
 
-  it('go over DDP from a slow bulb too, at most 30 a second, fewer while it answers slowly', async () => {
+  it('go over DDP from a slow bulb too, at most 30 a second, also while it answers slowly', async () => {
     // Its DDP mode takes longer than the sender waits before it asks whether frames show.
     mock = await startMockEsphome(0, { slowMs: 500 });
     const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
@@ -198,10 +198,12 @@ describe('frames to an ESPHome light', () => {
       expect(sender.status('bulb')?.mode).toBe('udp');
       expect(m.requests.filter((r) => r.url.includes('turn_on')).length).toBe(0);
       expect(sender.rate(d)).toBe(30);
-      // A slow answer to a check while it gets frames: fewer.
+      // A slow answer to a check while it gets frames (a weak Wi-Fi link): as many.
       sender.send(d, new Uint8Array([20, 201, 40]));
       sender.checked(d, { ok: true, ms: 5000 });
-      expect(sender.rate(d)).toBe(20);
+      sender.checked(d, { ok: false, ms: 3000 });
+      expect(sender.rate(d)).toBe(30);
+      expect(sender.sending(d)).toEqual({ fps: 30, held: false });
     } finally {
       sender.close();
     }
