@@ -164,6 +164,28 @@ describe('frames to an ESPHome light', () => {
     }
   });
 
+  it('go over DDP from a slow bulb too, and are never held back', async () => {
+    // Its DDP mode takes longer than the sender waits before it asks whether frames show.
+    mock = await startMockEsphome(0, { slowMs: 500 });
+    const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };
+    const info = await wled.info(ep, 4000);
+    const d = device(mock, info.ok ? info.data : null);
+    const sender = new LightSender();
+    try {
+      const m = mock;
+      await sendUntil(sender, d, [20, 200, 40], () => m.ddp.raw && m.ddp.shown > 3 && sender.status('bulb')?.mode === 'udp');
+      await wait(300);
+      expect(sender.status('bulb')?.mode).toBe('udp');
+      expect(m.requests.filter((r) => r.url.includes('turn_on')).length).toBe(0);
+      // A slow answer to a check while it gets frames: still every frame.
+      sender.send(d, new Uint8Array([20, 201, 40]));
+      sender.checked(d, { ok: true, ms: 5000 });
+      expect(sender.rate(d)).toBe(60);
+    } finally {
+      sender.close();
+    }
+  });
+
   it('dim and fade out smoothly in raw mode, then its DDP mode goes off', async () => {
     mock = await startMockEsphome(0);
     const ep = { host: '127.0.0.1', port: mock.port, kind: 'esphome' as const };

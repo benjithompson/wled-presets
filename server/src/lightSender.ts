@@ -199,6 +199,9 @@ export class LightSender {
    * over UDP gets fewer.
    */
   checked(d: DeviceTarget, c: DeviceCheck) {
+    // An ESPHome light takes every waiting packet at once and shows the newest: frames do not
+    // pile up in it. A slow answer is its web server's, and fewer frames would only look worse.
+    if (d.kind === 'esphome') return;
     const link = this.links.get(d.id);
     const now = Date.now();
     const sending = link && link.mode === 'udp' && now - link.lastFrame < IDLE_MS ? this.rate(d) : 0;
@@ -269,9 +272,18 @@ export class LightSender {
   /** Asks the device whether it is showing real-time data now. */
   private async probe(d: DeviceTarget, link: Link) {
     link.probing = true;
+    // An ESPHome light is switched to its DDP mode by wake (a slow device takes a while): asked
+    // before that, it says no, and would get frames over HTTP, a few a second, for minutes.
+    if (d.kind === 'esphome') await link.woke;
     const r = await wled.live(d);
     link.probing = false;
     if (this.links.get(d.id) !== link) return;
+    if (d.kind === 'esphome' && r.ok && !r.data) {
+      // Its DDP mode did not take: set again. HTTP is no way to send it frames (a request each).
+      await wled.stream(d);
+      link.startedAt = Date.now();
+      return;
+    }
     if (r.ok && r.data) {
       link.mode = 'udp';
       link.note = 'Real-time UDP (DDP): fast and smooth, whole frames at once.';
