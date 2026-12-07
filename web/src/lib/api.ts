@@ -9,6 +9,7 @@ import type { WledConfig, WledSettings } from '../../../shared/wledConfig.ts';
 import type {
   AudioFile,
   ApplyResult,
+  DeviceKind,
   DevicePreset,
   DeviceWithStatus,
   DiscoveredDevice,
@@ -86,6 +87,8 @@ export interface DeviceInput {
   host: string;
   port: number;
   enabled: boolean;
+  /** Missing: WLED. */
+  kind?: DeviceKind;
 }
 
 /** A layout file, as Layout → File → Export writes it. */
@@ -187,8 +190,8 @@ export const api = {
   addDevices: (devices: DeviceInput[]) => request<{ added: unknown[]; presets: PresetImport[] }>('/api/admin/devices/bulk', { body: { devices } }),
   updateDevice: (id: string, d: DeviceInput) => request(`/api/admin/devices/${id}`, { method: 'PUT', body: d }),
   deleteDevice: (id: string) => request(`/api/admin/devices/${id}`, { method: 'DELETE' }),
-  probe: (host: string, port: number) =>
-    request<{ ok: true; info: { name?: string; ver?: string } } | { ok: false; error: string }>('/api/admin/probe', { body: { host, port } }),
+  probe: (host: string, port: number, kind: DeviceKind = 'wled') =>
+    request<{ ok: true; info: { name?: string; ver?: string } } | { ok: false; error: string }>('/api/admin/probe', { body: { host, port, kind } }),
   syncPresets: (id: string) => request<{ count: number }>(`/api/admin/devices/${id}/presets/sync`, { method: 'POST' }),
   syncAllPresets: () =>
     request<{ results: ({ deviceId: string; ok: true; count: number } | { deviceId: string; ok: false; error: string })[] }>(

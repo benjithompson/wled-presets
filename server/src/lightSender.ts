@@ -327,7 +327,7 @@ export class LightSender {
   /**
    * A device that is off (switched off by an admin here, for an editor's preview, or a moment
    * before the app hears that it was switched on) would not show the frames: it is switched on
-   * for them.
+   * for them. An ESPHome light also has its DDP mode switched on (see esphome.ts stream).
    */
   private async wake(d: DeviceTarget, link: Link) {
     const recent = this.gaveBack.get(d.id);
@@ -338,6 +338,8 @@ export class LightSender {
       on = s.ok ? s.data.on !== false : true;
     }
     if (!on && this.links.get(d.id) === link) await wled.setState(d, { on: true }, 1500);
+    // An ESPHome light shows DDP only in its DDP mode (WLED: nothing to do).
+    if (this.links.get(d.id) === link) await wled.stream(d);
   }
 
   /**

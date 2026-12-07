@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { House, Lightbulb, Plus, Radar, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
-import type { DeviceWithStatus, DiscoveredDevice } from '../../../../shared/types.ts';
-import { Badge, Button, ConfirmDialog, Dialog, Field, Input, PageHeader, Spinner, Switch } from '../../components/ui.tsx';
+import type { DeviceKind, DeviceWithStatus, DiscoveredDevice } from '../../../../shared/types.ts';
+import { Badge, Button, ConfirmDialog, Dialog, Field, Input, PageHeader, Select, Spinner, Switch } from '../../components/ui.tsx';
 import type { ActionItem } from '../../components/mobile.tsx';
 import { Tabs, TabPanel, useTab } from '../../components/tabs.tsx';
 import { api, type DeviceInput, type PresetImport } from '../../lib/api.ts';
@@ -78,14 +78,14 @@ export function DevicesPage() {
         title="Devices"
         description={
           devices.length || haLights
-            ? `${online} of ${enabled.length} enabled WLED device(s) online${haLights ? `, and ${haLights} Home Assistant light(s)` : ''}. Status refreshes every few seconds.`
-            : 'The WLED controllers and Home Assistant lights that this app controls.'
+            ? `${online} of ${enabled.length} enabled ${enabled.some((d) => d.kind === 'esphome') ? '' : 'WLED '}device(s) online${haLights ? `, and ${haLights} Home Assistant light(s)` : ''}. Status refreshes every few seconds.`
+            : 'The WLED controllers, ESPHome lights and Home Assistant lights that this app controls.'
         }
         more={more}
         actions={
           tab === 'devices' ? (
             <Button variant="primary" onClick={() => setEditing('new')}>
-              <Plus /> Add WLED device
+              <Plus /> Add device
             </Button>
           ) : null
         }
@@ -142,8 +142,10 @@ function DeviceDialog({ device, onClose }: { device: DeviceWithStatus | null; on
     name: device?.name ?? '',
     host: device?.host ?? '',
     port: device?.port ?? 80,
-    enabled: device?.enabled ?? true
+    enabled: device?.enabled ?? true,
+    kind: device?.kind ?? 'wled'
   });
+  const esphome = form.kind === 'esphome';
   const [probe, setProbe] = useState<{ ok: boolean; text: string } | null>(null);
   // The port is kept as text while typing, so the field can be cleared.
   // An empty field means the WLED default and is filled back in when the field loses focus.
@@ -153,10 +155,10 @@ function DeviceDialog({ device, onClose }: { device: DeviceWithStatus | null; on
   const canSave = !!form.host.trim() && !portError;
 
   const test = useMutation({
-    mutationFn: () => api.probe(form.host, port),
+    mutationFn: () => api.probe(form.host, port, form.kind),
     onSuccess: (r) => {
       if (r.ok) {
-        setProbe({ ok: true, text: `Found “${r.info.name ?? 'WLED'}”${r.info.ver ? `, WLED ${r.info.ver}` : ''}` });
+        setProbe({ ok: true, text: esphome ? `Found the ESPHome light “${r.info.name ?? form.host}”` : `Found “${r.info.name ?? 'WLED'}”${r.info.ver ? `, WLED ${r.info.ver}` : ''}` });
         if (!form.name && r.info.name) setForm((f) => ({ ...f, name: r.info.name! }));
       } else setProbe({ ok: false, text: r.error });
     },
@@ -181,7 +183,7 @@ function DeviceDialog({ device, onClose }: { device: DeviceWithStatus | null; on
       open
       onClose={onClose}
       title={device ? 'Edit device' : 'Add device'}
-      description={device ? undefined : 'Enter the IP address or host name of a WLED controller.'}
+      description={device ? undefined : 'Enter the IP address or host name of a WLED controller, or of an ESPHome light that takes DDP (a KAUF bulb).'}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -198,6 +200,21 @@ function DeviceDialog({ device, onClose }: { device: DeviceWithStatus | null; on
           if (canSave) save.mutate();
         }}
       >
+        <Field
+          label="Type"
+          hint={
+            esphome
+              ? 'One light, sent each frame over DDP like WLED. On a KAUF bulb, the site switches its Effect to “WLED / DDP” when frames start. Its web server must be on (port 80).'
+              : 'A WLED controller: its presets, settings and LEDs.'
+          }
+        >
+          {(id) => (
+            <Select id={id} value={form.kind} onChange={(e) => (setForm({ ...form, kind: e.target.value as DeviceKind }), setProbe(null))}>
+              <option value="wled">WLED controller</option>
+              <option value="esphome">ESPHome light with DDP (KAUF bulb)</option>
+            </Select>
+          )}
+        </Field>
         <div className="grid grid-cols-[1fr_6rem] gap-3">
           <Field label="Address">
             {(id) => (
@@ -211,7 +228,7 @@ function DeviceDialog({ device, onClose }: { device: DeviceWithStatus | null; on
               />
             )}
           </Field>
-          <Field label="Port" error={portError} hint="WLED uses 80.">
+          <Field label="Port" error={portError} hint={esphome ? 'Its web server: 80.' : 'WLED uses 80.'}>
             {(id) => (
               <Input
                 id={id}

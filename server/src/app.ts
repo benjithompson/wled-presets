@@ -7,7 +7,7 @@ import { streamSSE } from 'hono/streaming';
 import { steadyWriter } from './steadyStream.ts';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { z } from 'zod';
-import { FRAME_RATE, type BackupFile, type DiscoveredDevice, type Scene, type SessionInfo } from '../../shared/types.ts';
+import { DEVICE_KINDS, FRAME_RATE, type BackupFile, type DeviceKind, type DiscoveredDevice, type Scene, type SessionInfo } from '../../shared/types.ts';
 import { createAuth, isExamplePassword, sameOrigin, type AuthEnv } from './auth.ts';
 import { isLoopbackIp, requestIp, requestIsDirectLan, requestIsLocal, viaHttps, warnUntrustedProxy } from './clientIp.ts';
 import type { AppConfig } from './config.ts';
@@ -81,7 +81,9 @@ const deviceInput = z.object({
       return h ?? '';
     }),
   port: z.coerce.number().int().min(1).max(65535).default(80),
-  enabled: z.boolean().default(true)
+  enabled: z.boolean().default(true),
+  // WLED, or an ESPHome light that takes DDP (a KAUF bulb), see server/src/esphome.ts.
+  kind: z.enum(DEVICE_KINDS as [DeviceKind, ...DeviceKind[]]).default('wled')
 });
 
 const transitionChoice = z.enum(['none', ...TRANSITION_CHOICES.map((t) => t.id)] as [SceneTransitionChoice, ...SceneTransitionChoice[]]);
@@ -955,8 +957,8 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
   });
 
   admin.post('/probe', async (c) => {
-    const { host, port } = await body(c, deviceInput.pick({ host: true, port: true }));
-    const r = await wled.info({ host, port }, 2500);
+    const { host, port, kind } = await body(c, deviceInput.pick({ host: true, port: true, kind: true }));
+    const r = await wled.info({ host, port, kind }, kind === 'esphome' ? 6000 : 2500);
     return c.json(r.ok ? { ok: true, info: r.data } : { ok: false, error: r.error });
   });
 
@@ -973,6 +975,7 @@ export function createApp({ config, db, bus, lights, discover = discoverWled, ho
   const needDevice = (c: Context) => {
     const device = db.getDevice(c.req.param('id')!);
     if (!device) throw new HttpError(404, 'Unknown device');
+    if (device.kind === 'esphome') throw new HttpError(400, `${device.name} is an ESPHome light: change its settings on its own page (http://${device.host}).`);
     return device;
   };
   const wledError = (name: string, r: { status: number; error: string }) =>
