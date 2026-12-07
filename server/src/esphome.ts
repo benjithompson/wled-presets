@@ -21,8 +21,10 @@ export const ESPHOME_DDP_PORT = 4048;
 const DDP_OPTION = /\bddp\b/i;
 /** What the event stream tells, kept this long before it is read again. */
 const DISCOVER_MS = 10 * 60_000;
-/** The event stream says every state at once; past this, what came is all there is. */
+/** The event stream says every state at once; past this, what came is all there is... */
 const DISCOVER_WAIT_MS = 2500;
+/** ...unless the main light has not come yet: a busy bulb can take ten seconds to say it. */
+const DISCOVER_MAX_MS = 10_000;
 
 interface Entity {
   /** The path after the host: light/kauf_bulb, or light/Kauf%20Bulb. */
@@ -51,6 +53,7 @@ const found = new Map<string, Discovered>();
 /** For tests: forget what was found. */
 export function forgetDiscovered() {
   found.clear();
+  looking.clear();
   for (const key of [...raws.keys()]) stopRaw(key);
   offUntil.clear();
 }
@@ -108,11 +111,16 @@ export function parseEvents(text: string, at = Date.now()): Discovered {
   return out;
 }
 
-/** Reads the device's event stream for a moment (see parseEvents). */
-async function readEvents(ep: Endpoint, waitMs: number): Promise<FetchResult<Discovered>> {
+/** Reads the device's event stream for a moment: its text (see parseEvents). */
+async function readEvents(ep: Endpoint, waitMs: number, maxMs = waitMs): Promise<FetchResult<string>> {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), waitMs);
   let text = '';
+  // At waitMs, with the main light known, what came is enough; else on until maxMs.
+  const soft = setTimeout(() => {
+    const d = parseEvents(text);
+    if (d.light && !d.lightAside) ctl.abort();
+  }, waitMs);
+  const timer = setTimeout(() => ctl.abort(), maxMs);
   try {
     const res = await fetch(`${baseUrl(ep)}/events`, { redirect: 'error', signal: ctl.signal, headers: { Accept: 'text/event-stream' } });
     if (!res.ok || !res.body) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
@@ -123,7 +131,7 @@ async function readEvents(ep: Endpoint, waitMs: number): Promise<FetchResult<Dis
         const { value, done } = await reader.read();
         if (done) break;
         text += dec.decode(value, { stream: true });
-        // Everything it has comes at once; the light and a name are enough to stop early.
+        // The main light, its DDP mode and a name are enough to stop early.
         const d = parseEvents(text);
         if (d.light && !d.lightAside && d.name && (d.ddpSelect || d.ddpEffect || text.length > 32_000)) break;
         if (text.length > 256_000) break;
@@ -132,30 +140,65 @@ async function readEvents(ep: Endpoint, waitMs: number): Promise<FetchResult<Dis
       // Aborted after waitMs: what came is all there is.
     }
     void reader.cancel().catch(() => {});
-    return { ok: true, status: res.status, data: parseEvents(text) };
+    return { ok: true, status: res.status, data: text };
   } catch (e) {
-    if (text) return { ok: true, status: 200, data: parseEvents(text) };
+    if (text) return { ok: true, status: 200, data: text };
     const name = (e as Error)?.name;
     return { ok: false, status: 0, error: name === 'TimeoutError' || name === 'AbortError' ? 'Timed out' : 'Unreachable' };
   } finally {
+    clearTimeout(soft);
     clearTimeout(timer);
   }
 }
 
-/** What the device has (its light, its DDP mode, its name), from its event stream, kept a while. */
+/** Lookups on their way, one a device (see discover). */
+const looking = new Map<string, Promise<FetchResult<Discovered>>>();
+
+/**
+ * What the device has (its light, its DDP mode, its name), from its event stream, kept a while.
+ * Once old, what is known still answers while it is looked up again in the background: a busy
+ * bulb's stream can take seconds, and a status check must not wait for it.
+ */
 export async function discover(ep: Endpoint, again = false): Promise<FetchResult<Discovered>> {
   const key = baseUrl(ep);
   const known = found.get(key);
-  if (known?.light && !again && Date.now() - known.at < DISCOVER_MS) return { ok: true, status: 200, data: known };
-  const r = await readEvents(ep, DISCOVER_WAIT_MS);
-  if (r.ok && r.data.light) {
-    found.set(key, r.data);
-    return r;
+  if (known?.light && !again) {
+    if (Date.now() - known.at >= DISCOVER_MS) void lookUp(ep);
+    return { ok: true, status: 200, data: known };
   }
-  // No event stream (or it said nothing of a light): KAUF's documented path.
-  const g = await requestJson<{ id?: string }>(`${key}/light/kauf_bulb`, { timeoutMs: 2000 });
-  if (g.ok && g.data && typeof g.data === 'object') {
-    const d: Discovered = { name: r.ok ? r.data.name : null, light: { path: 'light/kauf_bulb', name: '' }, ddpSelect: r.ok ? r.data.ddpSelect : null, ddpEffect: null, ddpPort: r.ok ? r.data.ddpPort : undefined, at: Date.now() };
+  return lookUp(ep);
+}
+
+function lookUp(ep: Endpoint): Promise<FetchResult<Discovered>> {
+  const key = baseUrl(ep);
+  let p = looking.get(key);
+  if (!p) {
+    p = readDevice(ep).finally(() => looking.delete(key));
+    looking.set(key, p);
+  }
+  return p;
+}
+
+/** A state as the event stream says it, for an entity asked for by its path. */
+const asEvent = (data: unknown) => `\nevent: state\ndata: ${JSON.stringify(data)}\n`;
+
+async function readDevice(ep: Endpoint): Promise<FetchResult<Discovered>> {
+  const key = baseUrl(ep);
+  const known = found.get(key);
+  const r = await readEvents(ep, DISCOVER_WAIT_MS, DISCOVER_MAX_MS);
+  let text = r.ok ? r.data : '';
+  let d = parseEvents(text);
+  // What the stream did not say in time (a busy bulb sends it slowly), asked for by KAUF's
+  // paths: its Effect select, and its main light, named as the bulb is.
+  const ask = async (path: string) => {
+    const g = await requestJson<Record<string, unknown>>(`${key}/${path}?detail=all`, { timeoutMs: 2500 });
+    if (g.ok && g.data && typeof g.data === 'object' && typeof g.data.id === 'string') text += asEvent(g.data);
+  };
+  if (!d.ddpSelect && !d.ddpEffect) await ask('select/effect');
+  if (d.name && (!d.light || d.lightAside)) await ask(`light/${d.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}`);
+  if (!d.light) await ask('light/kauf_bulb');
+  d = parseEvents(text);
+  if (d.light) {
     found.set(key, d);
     return { ok: true, status: 200, data: d };
   }

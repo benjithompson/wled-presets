@@ -14,7 +14,7 @@ const DDP = 'WLED / DDP';
  * (false: a plain ESPHome light that always takes DDP). The DDP port is the HTTP port's number
  * (UDP), so several can run; the event stream says it (`ddp_port`, not in real ESPHome).
  */
-export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'object-id', select = true, slowMs = 0 }: { name?: string; naming?: 'object-id' | 'name'; select?: boolean; slowMs?: number } = {}) {
+export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'object-id', select = true, slowMs = 0, selectInEvents = true }: { name?: string; naming?: 'object-id' | 'name'; select?: boolean; slowMs?: number; selectInEvents?: boolean } = {}) {
   const light = { on: true, bri: 200, rgb: [255, 180, 100] as [number, number, number] };
   const effect = { value: 'None' };
   // `last`: what the bulb shows of the last frame, as KAUF's does: with its light on, scaled so
@@ -64,7 +64,8 @@ export function startMockEsphome(port: number, { name = 'Kauf Bulb', naming = 'o
       res.write(`event: ping\ndata: ${JSON.stringify({ title: name, comment: '', ota: true, ddp_port: ddpPort })}\n\n`);
       res.write(`event: state\ndata: ${JSON.stringify({ id: 'sensor-wifi_signal', value: -60, state: '-60 dBm' })}\n\n`);
       res.write(`event: state\ndata: ${JSON.stringify(lightJson())}\n\n`);
-      if (select) res.write(`event: state\ndata: ${JSON.stringify(selectJson())}\n\n`);
+      // `selectInEvents: false`: a busy bulb's stream that has not said it yet.
+      if (select && selectInEvents) res.write(`event: state\ndata: ${JSON.stringify(selectJson())}\n\n`);
       // Stays open, as ESPHome's does, until the client goes.
       return;
     }
