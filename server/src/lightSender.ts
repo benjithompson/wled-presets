@@ -56,6 +56,8 @@ export interface LinkStatus {
 const PROBE_AFTER_MS = 700;
 /** HTTP is much slower than UDP: at most this many frames per second. */
 const HTTP_FPS = 12;
+/** The most frames a second an ESPHome light gets (see rate): smooth for one bulb, and it keeps up. */
+export const ESPHOME_MAX_FPS = 30;
 /** A stream with no frames for this long has ended; HTTP streams then give the device back. */
 const IDLE_MS = 2500;
 /**
@@ -186,15 +188,16 @@ export class LightSender {
     if (!link || Date.now() - link.lastFrame >= IDLE_MS) return null;
     if (link.mode === 'http') return { fps: HTTP_FPS, held: false };
     const fps = this.rate(d);
-    return { fps: Math.round(fps * 10) / 10, held: fps < sendFps(d.info, this.maxFps, this.clockHz) };
+    const most = d.kind === 'esphome' ? Math.min(this.maxFps, ESPHOME_MAX_FPS) : this.maxFps;
+    return { fps: Math.round(fps * 10) / 10, held: fps < sendFps(d.info, most, this.clockHz) };
   }
 
   /** The frames a second this device is sent while it gets frames: its strip's, the admin's limit, or its hold. */
   rate(d: DeviceTarget): number {
-    // An ESPHome light (a KAUF bulb) gets as many frames as a WLED device: its lost packets
-    // and slow answers come from a weak Wi-Fi link at any rate (12 a second as much as 30), not
-    // from the frames. It is not held to fewer when it answers slowly (see checked).
-    if (d.kind === 'esphome') return sendFps(d.info, this.maxFps, this.clockHz);
+    // An ESPHome light (a KAUF bulb, an ESP8266 on Wi-Fi) at 60 drops packets, its web
+    // server's too, and goes offline: it gets at most ESPHOME_MAX_FPS. It is not held to fewer
+    // when it answers slowly (see checked).
+    if (d.kind === 'esphome') return sendFps(d.info, Math.min(this.maxFps, ESPHOME_MAX_FPS), this.clockHz);
     return sendFps(d.info, Math.min(this.maxFps, this.hold.limit(d.id)), this.clockHz);
   }
 
