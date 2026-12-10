@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import type React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bug, EyeOff, Loader2, Radio, Square, Users, WifiOff, X } from 'lucide-react';
+import { ArrowLeft, Bug, EyeOff, Loader2, Radio, Square, Trophy, Users, WifiOff, X } from 'lucide-react';
 import type { ButtonTone, GameControl, GameSetting } from '../../../shared/layout.ts';
 import { api } from '../lib/api.ts';
 import { YardView } from '../yard/YardView.tsx';
@@ -16,6 +16,7 @@ import { PaintStudio } from './PaintStudio.tsx';
 import { SoundStudio } from './SoundStudio.tsx';
 import { MoleBoard, WhackWindow } from './WhackArcade.tsx';
 import { cn } from '../lib/utils.ts';
+import { useMedia } from '../lib/useMedia.ts';
 import { AdminHeader } from './admin/AdminHeader.tsx';
 import { gamePath } from '../../../shared/links.ts';
 
@@ -30,6 +31,15 @@ export function PlayPage() {
   const lined = !!line?.enabled;
   const canPlay = status?.canPlay !== false;
   const playing = !!status?.game && canPlay;
+  // On a touch screen, a game fits the screen: nothing scrolls, and the high scores open from a button.
+  const touch = useMedia('(pointer: coarse)');
+  const fit = playing && touch;
+  const [scoresOpen, setScoresOpen] = useState(false);
+  useEffect(() => {
+    if (!fit) return;
+    document.documentElement.classList.add('play-lock');
+    return () => document.documentElement.classList.remove('play-lock');
+  }, [fit]);
   const watching = !!status?.game && !canPlay;
   const offer = line?.offer ?? null;
   // Picking a game joins the line when the lights are busy (your own turn changes at once,
@@ -186,7 +196,7 @@ export function PlayPage() {
           className={cn(
             'mx-auto flex flex-col',
             playing
-              ? 'min-h-dvh max-w-6xl px-2 pt-[max(0.25rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6'
+              ? cn(fit ? 'h-dvh overflow-hidden' : 'min-h-dvh', 'max-w-6xl px-2 pt-[max(0.25rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 short:pb-[max(0.25rem,env(safe-area-inset-bottom))]')
               : 'min-h-dvh max-w-4xl px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6'
           )}
         >
@@ -199,6 +209,17 @@ export function PlayPage() {
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300" title={`Also on the real lights: ${realLights.join(', ')}`}>
                 <Radio className="size-3.5" /> Real lights
               </span>
+            ) : null}
+            {fit && status?.scoreboard ? (
+              <button
+                type="button"
+                onClick={() => setScoresOpen(true)}
+                aria-label="High scores"
+                title="High scores"
+                className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-sm text-white/70 hover:bg-white/10 hover:text-white"
+              >
+                <Trophy className="size-4" />
+              </button>
             ) : null}
             {isAdmin ? (
               <button
@@ -235,12 +256,14 @@ export function PlayPage() {
                 </p>
               ) : null}
 
+              {/* A phone on its side: the controls go beside the game window, not under it. */}
+              <div className={cn('contents', fit && 'short:flex short:min-h-0 short:flex-1 short:flex-row short:items-stretch short:gap-3')}>
               {layout && playing && status?.paint ? (
                 <PaintStudio layout={layout} getFrame={() => frame.current} status={status} send={send} banner={line ? <TurnBanner line={line} /> : null} />
               ) : layout && playing && status?.sound ? (
                 <SoundStudio layout={layout} getFrame={() => frame.current} status={status} send={send} banner={line ? <TurnBanner line={line} /> : null} />
               ) : layout && playing && status ? (
-                <div className="flex min-h-52 flex-1 flex-col">
+                <div className={cn('flex flex-1 flex-col', fit ? 'min-h-0 min-w-0' : 'min-h-52')}>
                   {arcade ? (
                     <ArcadeWindow hud={arcade} health={status.progress}>
                       <GameScreen layout={layout} getFrame={() => frame.current} />
@@ -264,7 +287,7 @@ export function PlayPage() {
               {offer ? (
                 <OfferCard offer={offer} onPlay={() => send({ type: 'accept' })} onPass={() => send({ type: 'leaveLine' })} />
               ) : playing && (status?.paint || status?.sound) ? null : playing ? (
-                <section className="flex shrink-0 flex-col items-center justify-center gap-2 pt-2">
+                <section className="flex shrink-0 flex-col items-center justify-center gap-2 pt-2 short:min-h-0 short:w-1/2 short:justify-center-safe short:gap-1.5 short:overflow-y-auto short:pt-0 short:*:shrink-0">
                   {line ? <TurnBanner line={line} /> : null}
                   {you ? (
                     <p className="-mb-2 rounded-full px-4 py-1 text-sm font-bold tracking-widest uppercase" style={{ backgroundColor: `color-mix(in srgb, ${you.color} 25%, transparent)`, color: you.color }}>
@@ -272,7 +295,7 @@ export function PlayPage() {
                     </p>
                   ) : null}
                   {/* Room for two lines kept while playing, so the game window does not jump when a message comes and goes. */}
-                  <p className="grid min-h-14 place-items-center text-center text-lg leading-snug font-bold tracking-tight text-balance sm:text-2xl" aria-live="polite">
+                  <p className="grid min-h-14 place-items-center text-center text-lg leading-snug font-bold tracking-tight text-balance sm:text-2xl short:min-h-0 short:text-base short:leading-tight" aria-live="polite">
                     {status?.message}
                   </p>
                   {status?.enterInitials ? <InitialsEntry entry={status.enterInitials} onSave={(initials) => send({ type: 'initials', id: status.enterInitials!.id, initials })} /> : null}
@@ -299,7 +322,7 @@ export function PlayPage() {
                       style={teamButton ? { backgroundImage: `linear-gradient(to bottom, color-mix(in srgb, ${you.color} 70%, white), ${you.color})`, boxShadow: `0 25px 50px -12px ${you.color}` } : undefined}
                       className={cn(
                         // A finger-sized round button on a touch screen; a regular button for a mouse.
-                        'grid size-28 touch-manipulation place-items-center rounded-full bg-gradient-to-b px-3 text-center font-black tracking-wider text-white shadow-2xl ring-4 ring-white/20 transition select-none [-webkit-touch-callout:none]',
+                        'grid size-28 touch-manipulation place-items-center short:size-24 rounded-full bg-gradient-to-b px-3 text-center font-black tracking-wider text-white shadow-2xl ring-4 ring-white/20 transition select-none [-webkit-touch-callout:none]',
                         'pointer-fine:h-12 pointer-fine:w-auto pointer-fine:min-w-40 pointer-fine:px-8 pointer-fine:text-xl pointer-fine:shadow-lg pointer-fine:ring-2',
                         buttonLabel.length <= 4 ? 'text-3xl' : buttonLabel.length <= 6 ? 'text-xl' : 'text-lg',
                         TONES[tone],
@@ -370,10 +393,30 @@ export function PlayPage() {
                   </div>
                 </section>
               )}
+              </div>
             </>
           )}
         </div>
-        {playing && !offer && status?.scoreboard ? (
+        {playing && !offer && status?.scoreboard && fit && scoresOpen ? (
+          <div
+            role="dialog"
+            aria-label="High scores"
+            className="animate-fade-in fixed inset-0 z-50 grid place-items-center bg-black/70 p-4 backdrop-blur-sm"
+            onClick={() => setScoresOpen(false)}
+          >
+            <div className="relative w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
+              <Scoreboard board={status.scoreboard} onRemove={isAdmin ? (id) => void api.removeScore(id).catch(() => {}) : undefined} />
+              <button
+                type="button"
+                onClick={() => setScoresOpen(false)}
+                aria-label="Close"
+                className="absolute -top-3 -right-3 grid size-10 place-items-center rounded-full bg-stone-800 text-white ring-1 ring-white/20"
+              >
+                <X className="size-5" />
+              </button>
+            </div>
+          </div>
+        ) : playing && !offer && status?.scoreboard && !fit ? (
           <div className="mx-auto flex max-w-4xl justify-center px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6">
             <Scoreboard board={status.scoreboard} onRemove={isAdmin ? (id) => void api.removeScore(id).catch(() => {}) : undefined} />
           </div>
