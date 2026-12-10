@@ -1,6 +1,8 @@
 @import 'tailwindcss';
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* A phone on its side: too short for a game's controls under its screen, so they go beside it. */
+@custom-variant short (@media (orientation: landscape) and (max-height: 520px));
 
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -54,6 +56,13 @@
     height: 1.375rem;
   }
 }
+
+/* A game on a touch screen fits the screen (PlayPage): the page does not scroll, bounce or pull
+   to refresh. Light Painter also turns off pinch and double-tap zoom on the whole page. */
+@media (pointer: coarse) {
+  html.play-lock, html.play-lock body { overflow: hidden; overscroll-behavior: none; }
+}
+html.paint-lock, html.paint-lock body { overscroll-behavior: none; touch-action: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
