@@ -150,6 +150,11 @@ export interface PublicState {
   currentColor: string | null;
   /** The color theme the current scene plays in (a palette id, see THEMES), or null for its own colors. */
   currentTheme: string | null;
+  /**
+   * When the current scene or color last changed (ms, the server's clock). A page that picked one
+   * knows a state older than its pick by it, and keeps showing its pick (see web/src/lib/pagePick.ts).
+   */
+  currentSince: number;
   /** When the current scene is a playlist: the scene of it that plays now. */
   playlistSceneId?: string | null;
   anyOnline: boolean;
@@ -201,6 +206,8 @@ export interface ApplyResult {
   failed: { deviceId: string; error: string }[];
   /** Devices starting up (their plug just switched on): they get it when they answer. */
   starting?: string[];
+  /** A scene or a color that took: when it became the current one (see PublicState.currentSince). */
+  currentSince?: number;
 }
 
 export type LogLevel = 'info' | 'warn' | 'error';
