@@ -29,12 +29,21 @@ import { AdminHeader } from './admin/AdminHeader.tsx';
 import { LevelSlider, PowerButton, switchText, useLightControls, useLightMutations } from '../components/LightControls.tsx';
 import { swatchOf, ThemeStrip } from '../components/ThemeStrip.tsx';
 import { themeOf, type ColorTheme } from '../../../shared/themes.ts';
+import { caughtUp, colorPick, scenePick, withPick, type PagePick } from '../lib/pagePick.ts';
 
 const KEY = ['public-state'];
 
 export function PublicPage() {
   const qc = useQueryClient();
-  const { data: state, isLoading, error } = useQuery({ queryKey: KEY, queryFn: api.state, refetchInterval: 60_000 });
+  const { data: serverState, isLoading, error } = useQuery({ queryKey: KEY, queryFn: api.state, refetchInterval: 60_000 });
+  // A scene or color picked here shows at once, and stays until the server's state has it (see PagePick).
+  const [pick, setPick] = useState<PagePick | null>(null);
+  const state = useMemo(() => withPick(serverState, pick), [serverState, pick]);
+  useEffect(() => {
+    if (pick && serverState && caughtUp(serverState, pick)) setPick(null);
+  }, [pick, serverState]);
+  // An answer for this pick (not an earlier one): when it took, or that it did not.
+  const answered = (id: number, since: number | null) => setPick((p) => (p?.id !== id ? p : since == null ? null : { ...p, since }));
   // Signed in as an admin: the admin pages' header, and a bar with the lights' switches.
   const { data: session } = useQuery({ queryKey: ['session'], queryFn: api.session, staleTime: 60_000 });
   const admin = !!session?.user;
@@ -57,8 +66,6 @@ export function PublicPage() {
     if (state?.title) document.title = state.title;
   }, [state?.title]);
 
-  const optimistic = (patch: Partial<PublicState>) => qc.setQueryData<PublicState>(KEY, (s) => (s ? { ...s, ...patch } : s));
-
   // The color theme scenes play in (null: their own colors). It follows the lights while a scene
   // that takes one plays; picked while none does, it waits for the next scene picked here.
   const [theme, setTheme] = useState<ColorTheme | null>(null);
@@ -71,18 +78,17 @@ export function PublicPage() {
     mutationFn: ({ id, theme }: { id: string; theme: ColorTheme | null }) => api.applyScene(id, theme?.id ?? null),
     onMutate: ({ id, theme }) => {
       setPending(id);
-      const prev = qc.getQueryData<PublicState>(KEY);
-      optimistic({ currentSceneId: id, currentColor: null, currentTheme: theme?.id ?? null });
-      return { prev };
+      const p = scenePick(id, theme?.id ?? null);
+      setPick(p);
+      return { id: p.id };
     },
-    onSuccess: (r, _id, ctx) => {
+    onSuccess: (r, _v, ctx) => {
       // The lights are busy: it waits in line, and the page shows what plays now.
-      if (!isQueued(r)) return;
-      if (ctx?.prev) qc.setQueryData(KEY, ctx.prev);
-      toast.success(r.queued.message);
+      answered(ctx.id, isQueued(r) ? null : (r.currentSince ?? 0));
+      if (isQueued(r)) toast.success(r.queued.message);
     },
-    onError: (e, _id, ctx) => {
-      if (ctx?.prev) qc.setQueryData(KEY, ctx.prev);
+    onError: (e, _v, ctx) => {
+      if (ctx) answered(ctx.id, null);
       toast.error(errorText(e));
     },
     onSettled: () => setPending(null)
@@ -92,18 +98,17 @@ export function PublicPage() {
     mutationFn: (hex: string) => api.applyColor(hex),
     onMutate: (hex) => {
       setPending(`color:${hex}`);
-      const prev = qc.getQueryData<PublicState>(KEY);
-      optimistic({ currentSceneId: null, currentColor: hex });
-      return { prev };
+      const p = colorPick(hex);
+      setPick(p);
+      return { id: p.id };
     },
     onSuccess: (r, _hex, ctx) => {
       // The lights are busy: it waits in line, and the page shows what plays now.
-      if (!isQueued(r)) return;
-      if (ctx?.prev) qc.setQueryData(KEY, ctx.prev);
-      toast.success(r.queued.message);
+      answered(ctx.id, isQueued(r) ? null : (r.currentSince ?? 0));
+      if (isQueued(r)) toast.success(r.queued.message);
     },
     onError: (e, _hex, ctx) => {
-      if (ctx?.prev) qc.setQueryData(KEY, ctx.prev);
+      if (ctx) answered(ctx.id, null);
       toast.error(errorText(e));
     },
     onSettled: () => setPending(null)

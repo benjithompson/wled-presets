@@ -76,6 +76,11 @@ export class Lights {
   private db: Db;
   private bus: Bus;
   private effectPlayer: EffectPlayer | null = null;
+  /**
+   * When the current scene or color last changed (ms, this server's clock; see
+   * PublicState.currentSince). A restart starts later than any change before it.
+   */
+  private currentSince = Date.now();
 
   /** devicesWithStatus() for the frame loops, which ask 60 times a second (see liveDevices). */
   private live: (DeviceWithStatus & { switchedOff?: boolean })[] | null = null;
@@ -231,9 +236,18 @@ export class Lights {
     if (this.db.getSetting(KEY.currentScene) === sceneId) {
       this.stopPlaylist();
       this.effectPlayer?.(null);
-      this.db.setSetting(KEY.currentScene, '');
+      this.setCurrent('', '');
       this.db.setSetting(KEY.currentTheme, '');
     }
+  }
+
+  /** The scene or the color playing now (the other one empty), and when it changed. */
+  private setCurrent(sceneId: string, color: string) {
+    this.db.setSetting(KEY.currentScene, sceneId);
+    this.db.setSetting(KEY.currentColor, color);
+    // Strictly later than the last change, even within one millisecond.
+    this.currentSince = Math.max(Date.now(), this.currentSince + 1);
+    return this.currentSince;
   }
 
   // ---------- Playlists ----------
@@ -675,6 +689,7 @@ export class Lights {
       currentSceneId,
       currentColor: this.db.getSetting(KEY.currentColor) || null,
       currentTheme: (currentSceneId && this.theme()?.id) || null,
+      currentSince: this.currentSince,
       playlistSceneId: this.playlistScene(),
       anyOnline: onlineDevices > 0,
       onlineDevices,
@@ -736,8 +751,7 @@ export class Lights {
     const sent = result.applied.length + result.failed.length;
 
     if (result.applied.length > 0 || played.objects > 0 || result.starting?.length) {
-      this.db.setSetting(KEY.currentScene, scene.id);
-      this.db.setSetting(KEY.currentColor, '');
+      result.currentSince = this.setCurrent(scene.id, '');
       const { defaultSceneId } = readSettings(this.db);
       if (scene.id === defaultSceneId && !theme) this.cancelRevert();
       else this.scheduleRevert();
@@ -810,9 +824,8 @@ export class Lights {
     if (starting.length) result.starting = starting;
     merge(result, await this.haShow([color]));
     if (result.applied.length > 0 || starting.length) {
-      this.db.setSetting(KEY.currentScene, '');
       this.db.setSetting(KEY.currentTheme, '');
-      this.db.setSetting(KEY.currentColor, color);
+      result.currentSince = this.setCurrent('', color);
       this.scheduleRevert();
     }
     this.log(

@@ -125,7 +125,15 @@ describe('devices and scenes', () => {
     expect(r.json.applied.sort()).toEqual([a, b].sort());
     expect(mocks[0].requests.some((q) => q.url === '/json/state' && (q.body as any)?.ps === 3)).toBe(true);
     expect(mocks[1].requests.some((q) => q.url === '/json/state' && (q.body as any)?.ps === 5)).toBe(true);
-    expect((await t.call('GET', '/api/state')).json.currentSceneId).toBe(scene.id);
+    const state = (await t.call('GET', '/api/state')).json;
+    expect(state.currentSceneId).toBe(scene.id);
+    // The answer says when the scene became the current one, and the state says the same.
+    expect(r.json.currentSince).toBeGreaterThan(0);
+    expect(state.currentSince).toBe(r.json.currentSince);
+    // A color after it is later still.
+    const c = await t.call('POST', '/api/color', { color: '#ff8800' });
+    expect(c.json.currentSince).toBeGreaterThan(r.json.currentSince);
+    expect((await t.call('GET', '/api/state')).json.currentSince).toBe(c.json.currentSince);
   });
 
   it('stores a scene with effects, plays them, and stops them when a color is chosen', async () => {
