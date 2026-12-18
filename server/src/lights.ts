@@ -1389,9 +1389,16 @@ export class Lights {
       } else if (this.answers(d.id)) void this.sendSwitches(d).then(() => this.restoreLook(d));
       else this.booting.add(d.id);
     }
-    if (own.length) void this.fanOut(own.map((device) => ({ device, run: () => this.switchWled(device, false) })));
-    const ownText = own.length ? `; ${own.map((d) => `"${d.name}"`).join(', ')} ${own.length === 1 ? 'has' : 'have'} power of ${own.length === 1 ? 'its' : 'their'} own, switched off here` : '';
-    this.log('info', 'power', `${changed.length === all.length ? 'All lights' : changed.length === 1 ? `"${changed[0].name}"` : `${changed.length} lights`} switched ${on ? 'on' : 'off'} in Home Assistant ("${this.nameOf(haId(power))}")${ownText}`);
+    const said = `${changed.length === all.length ? 'All lights' : changed.length === 1 ? `"${changed[0].name}"` : `${changed.length} lights`} switched ${on ? 'on' : 'off'} in Home Assistant ("${this.nameOf(haId(power))}")`;
+    if (!own.length) this.log('info', 'power', said);
+    // A controller can still count as answering just after its power went: the off tells. Only
+    // the ones that take it have power of their own.
+    else
+      void this.fanOut(own.map((device) => ({ device, run: () => this.switchWled(device, false) }))).then((r) => {
+        const kept = own.filter((d) => r.applied.includes(d.id));
+        const ownText = kept.length ? `; ${kept.map((d) => `"${d.name}"`).join(', ')} ${kept.length === 1 ? 'has' : 'have'} power of ${kept.length === 1 ? 'its' : 'their'} own, switched off here` : '';
+        this.log('info', 'power', `${said}${ownText}`);
+      });
     this.bus.emit('devices');
     this.bus.emit('state');
     if (!on && this.allOff()) {

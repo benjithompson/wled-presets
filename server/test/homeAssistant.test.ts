@@ -525,6 +525,20 @@ describe('when home assistant controls the power', () => {
     roof = await startMockWled(port, 'Roof');
   }, 10_000);
 
+  it('names only the lights that take the off as having power of their own, not a controller whose power just went', async () => {
+    await powered();
+    // The power goes before the site sees the roof stop answering: it still counts as answering.
+    const port = roof.port;
+    await roof.close();
+    ha.states.get('switch.fan')!.state = 'off';
+    (t.lights as unknown as { followPower: (p: string, on: boolean) => void }).followPower('switch.fan', false);
+    const said = () => t.db.listLogs(10, null).find((l) => l.message.startsWith('All lights switched off in Home Assistant'))?.message;
+    await until(() => !!said(), 5000);
+    expect(said()).toContain('"Tree" has power of its own, switched off here');
+    expect(said()).not.toContain('"Roof"');
+    roof = await startMockWled(port, 'Roof');
+  }, 10_000);
+
   it('a light with power of its own, switched on somewhere else while the power is off, shows its own light until the power is on', async () => {
     await powered();
     await t.call('POST', '/api/color', { color: '#00ff00' });
