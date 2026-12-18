@@ -607,6 +607,14 @@ export class Lights {
     const c = this.controls();
     let next = c;
     const what: string[] = [];
+    // Home Assistant has the power off (see followPower): a device with power of its own that is
+    // switched on somewhere else (Home Assistant, its own app) shows its own light, and stays
+    // out of what plays until the power is on again.
+    const power = this.powerEntity();
+    if (this.isOff(d.id) && power && this.ha?.entity(power)?.state === 'off') {
+      if (now.on && !before.on) this.log('info', 'power', `"${d.name}" switched on outside this app: it shows its own light, and nothing plays on it while "${this.nameOf(haId(power))}" is off in Home Assistant`, { deviceId: d.id, on: now.on, bri: now.bri });
+      return;
+    }
     if (now.on !== before.on && now.on === this.isOff(d.id)) {
       next = { ...next, off: now.on ? next.off.filter((id) => id !== d.id) : [...next.off, d.id] };
       what.push(`switched ${now.on ? 'on' : 'off'}`);
@@ -1356,29 +1364,34 @@ export class Lights {
 
   /**
    * Home Assistant switched the power entity (see HaSettings.power): the devices follow, as the
-   * hardware is. Off: the ones that no longer answer are off here; one that still does has power
-   * of its own, and keeps following what it says (a straggler is caught by powerOffCheck). On:
-   * they are on; each one gets the switches and what plays when it answers, at once when it
-   * does already.
+   * hardware is. Off: every device is off here. The ones that no longer answer lost their power;
+   * one that still does has power of its own (a bulb on a circuit of its own, say), and the site
+   * switches it off, so nothing plays on it until the power is on again (a straggler is caught
+   * by powerOffCheck). On: they are on; each one gets the switches and what plays when it
+   * answers, at once when it does already.
    */
   private followPower(power: string, on: boolean) {
     this.powerOffAt = null;
     const c = this.controls();
     const all = this.db.listDevices();
-    const changed = all.filter((d) => on === c.off.includes(d.id) && (on || !(d.enabled && this.answers(d.id))));
+    const changed = all.filter((d) => on === c.off.includes(d.id));
     if (!changed.length) return;
     const ids = new Set(changed.map((d) => d.id));
     this.saveControls({ ...c, off: on ? c.off.filter((id) => !ids.has(id)) : [...c.off, ...ids] });
     this.setHeld(Object.fromEntries(Object.entries(this.held()).filter(([id]) => !ids.has(id))));
+    const own: Device[] = [];
     for (const d of changed) {
       if (!d.enabled) continue;
       if (!on) {
         this.booting.delete(d.id);
         this.missed.delete(d.id);
+        if (this.answers(d.id)) own.push(d);
       } else if (this.answers(d.id)) void this.sendSwitches(d).then(() => this.restoreLook(d));
       else this.booting.add(d.id);
     }
-    this.log('info', 'power', `${changed.length === all.length ? 'All lights' : changed.length === 1 ? `"${changed[0].name}"` : `${changed.length} lights`} switched ${on ? 'on' : 'off'} in Home Assistant ("${this.nameOf(haId(power))}")`);
+    if (own.length) void this.fanOut(own.map((device) => ({ device, run: () => this.switchWled(device, false) })));
+    const ownText = own.length ? `; ${own.map((d) => `"${d.name}"`).join(', ')} ${own.length === 1 ? 'has' : 'have'} power of ${own.length === 1 ? 'its' : 'their'} own, switched off here` : '';
+    this.log('info', 'power', `${changed.length === all.length ? 'All lights' : changed.length === 1 ? `"${changed[0].name}"` : `${changed.length} lights`} switched ${on ? 'on' : 'off'} in Home Assistant ("${this.nameOf(haId(power))}")${ownText}`);
     this.bus.emit('devices');
     this.bus.emit('state');
     if (!on && this.allOff()) {
