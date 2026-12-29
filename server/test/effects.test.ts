@@ -900,4 +900,57 @@ describe('3-D effects that play the yard object by object', () => {
     expect(Math.min(...peak)).toBeGreaterThan(0.25);
     expect(Math.abs(peakAt[0] - peakAt[1])).toBeGreaterThan(0.6);
   });
+
+  it("new year's eve: rockets climb the objects, and bursts light the whole yard, a part at a time", () => {
+    const reached = new Set<number>();
+    let crowded = 0;
+    let frames = 0;
+    play('newyear', 18, (out) => {
+      const lit = objects.map((leds) => leds.filter((i) => sum(out, i) > 0.6).length / leds.length);
+      lit.forEach((k, o) => k > 0.1 && reached.add(o));
+      frames++;
+      if (lit.filter((k) => k > 0.5).length > objects.length / 2) crowded++;
+    });
+    expect(reached.size).toBe(objects.length);
+    // Fireworks on dark: hardly ever is most of the yard bright.
+    expect(crowded / frames).toBeLessThan(0.1);
+  });
+
+  it("new year's eve: a burst lights the side of an object that faces it", () => {
+    // Every flash on a tree, by which half of it is brighter: both sides get their turn.
+    const tree = objects[stage.fixtures.findIndex((f) => f.id === 'tree-l')];
+    const cx = tree.reduce((s, i) => s + stage.positions3[i * 3], 0) / tree.length;
+    const sides = new Set<number>();
+    play('newyear', 18, (out) => {
+      const half = (k: number) => tree.filter((i) => Math.sign(stage.positions3[i * 3] - cx) === k).reduce((s, i) => s + sum(out, i), 0);
+      const [l, r] = [half(-1), half(1)];
+      if (l + r > 10 && Math.max(l, r) > 1.6 * Math.min(l, r)) sides.add(l > r ? -1 : 1);
+    });
+    expect(sides).toEqual(new Set([-1, 1]));
+  });
+
+  it("new year's eve: the yard fills up second by second, goes dark, and midnight strikes at 30 seconds", () => {
+    const share: number[] = [];
+    let hush = Infinity;
+    let midnight = 0;
+    const struck = new Map<number, number>();
+    play('newyear', 32, (out, t) => {
+      const on = objects.flat().filter((i) => sum(out, i) > 0.15).length / stage.pixelCount;
+      const k = Math.round((t - 20.5) * 30);
+      if (k >= 0 && k % 30 === 0 && t < 30) share.push(on);
+      if (t > 29.8 && t < 29.95) hush = Math.min(hush, on);
+      if (t < 30) return;
+      midnight = Math.max(midnight, on);
+      objects.forEach((leds, o) => !struck.has(o) && leds.some((i) => white(out, i) > 0.8) && struck.set(o, t));
+    });
+    expect(share.length).toBe(10);
+    expect(share[8]).toBeGreaterThan(0.8);
+    expect(share[8]).toBeGreaterThan(share[4]);
+    expect(share[4]).toBeGreaterThan(share[2]);
+    expect(hush).toBeLessThan(0.05);
+    expect(midnight).toBeGreaterThan(0.9);
+    // The wave rolls out: it strikes every object, not all of them at once.
+    expect(struck.size).toBe(objects.length);
+    expect(Math.max(...struck.values()) - Math.min(...struck.values())).toBeGreaterThan(0.4);
+  });
 });
