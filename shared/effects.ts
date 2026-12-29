@@ -301,6 +301,17 @@ const EFFECT_INFO = {
     space: '3d',
     reverse: 'Turn the other way',
     view: false
+  },
+  newyear: {
+    name: "New Year's Eve",
+    description:
+      'Rockets climb the trees and bushes and burst in 3-D over the yard. Each burst lights the sides of the objects that face it, throws shadows, and sets off what it hits: trees erupt, sunrises spin, and sparks race both ways along the roof. After 20 seconds the yard counts down from ten; midnight strikes 30 seconds in, with a finale from every object.',
+    palette: 'newyear',
+    intensity: 'Shells',
+    size: 'Burst size',
+    energy: 0.95,
+    space: '3d',
+    view: false
   }
 } satisfies Record<string, Omit<EffectInfo, 'id'>>;
 
@@ -356,6 +367,7 @@ const PALETTE_INFO = {
   valentine: { name: 'Valentine', colors: ['#ff0038', '#ff60b0', '#ffe0ee', '#c00050'], cyclic: true },
   shamrock: { name: 'Shamrock', colors: ['#00c030', '#50ff60', '#ffc000', '#007a20'], cyclic: true },
   hanukkah: { name: 'Hanukkah', colors: ['#0030ff', '#ffffff', '#40a0ff', '#c0d4ff'], cyclic: true },
+  newyear: { name: 'New Year', colors: ['#ffa010', '#ff1070', '#0090ff', '#ffd890', '#8a2cff', '#00e090'], cyclic: true },
   custom: { name: 'My colors', colors: ['#ff0000', '#00ff00', '#0000ff'], cyclic: true }
 } satisfies Record<string, Omit<PaletteInfo, 'id'>>;
 
@@ -3571,6 +3583,94 @@ const ripples: Factory = (_n, rand) => {
   };
 };
 
+/** Which way each LED faces, and what stands in the way of light: for lamps and bursts in the yard. */
+interface Faces {
+  nx: Float32Array;
+  ny: Float32Array;
+  nz: Float32Array;
+  /** Round occluders (x, y, z, radius, object) and flat ones (an ellipse facing the street). */
+  balls: number[];
+  discs: number[];
+}
+
+function facesOf(space: Space, parts: Parts): Faces {
+  const n = space.x.length;
+  const nx = new Float32Array(n);
+  const ny = new Float32Array(n);
+  const nz = new Float32Array(n);
+  const balls: number[] = [];
+  const discs: number[] = [];
+  parts.list.forEach((p, pi) => {
+    const big = Math.max(p.rx, p.ry, p.rz, 1e-4);
+    const flatZ = p.rz < 0.25 * big;
+    for (const i of p.leds) {
+      // The way each LED faces: off a round object's middle, or toward the street.
+      let a = 0;
+      let b = 0;
+      let c = 1;
+      if (!flatZ) {
+        const m = 0.2 * big;
+        a = (space.x[i] - p.cx) / Math.max(p.rx, m) ** 2;
+        b = (space.y[i] - p.cy) / Math.max(p.ry, m) ** 2;
+        c = (space.z[i] - p.cz) / Math.max(p.rz, m) ** 2;
+        const l = Math.hypot(a, b, c) || 1;
+        [a, b, c] = [a / l, b / l, c / l];
+      }
+      nx[i] = a;
+      ny[i] = b;
+      nz[i] = c;
+    }
+    if (p.kind === 'roof' || p.kind === 'line') return;
+    if (!flatZ) {
+      // A chain of balls up the object, as wide as its LEDs at each height.
+      const bands = 4;
+      for (let s = 0; s < bands; s++) {
+        const lo = p.cy - p.ry + (2 * p.ry * s) / bands;
+        const hi = lo + (2 * p.ry) / bands;
+        let r = 0;
+        for (const i of p.leds) if (space.y[i] >= lo - 1e-6 && space.y[i] <= hi + 1e-6) r = Math.max(r, Math.hypot(space.x[i] - p.cx, space.z[i] - p.cz));
+        if (r > 0.01) balls.push(p.cx, (lo + hi) / 2, p.cz, Math.max(r, (hi - lo) / 2) * 0.9, pi);
+      }
+    } else if (p.rx > 0.02 && p.ry > 0.02) discs.push(p.cx, p.cy, p.cz, p.rx, p.ry, pi);
+  });
+  return { nx, ny, nz, balls, discs };
+}
+
+/**
+ * How much of a light at (lx, ly, lz) LED i gets, 0..1: more the closer it is (half at `reach`)
+ * and the more it faces the light, less behind other objects, whose shadows have soft edges.
+ */
+function lightOn(space: Space, of: Int32Array, { nx, ny, nz, balls, discs }: Faces, i: number, lx: number, ly: number, lz: number, reach: number): number {
+  const x = space.x[i];
+  const y = space.y[i];
+  const z = space.z[i];
+  const me = of[i];
+  const dx = lx - x;
+  const dy = ly - y;
+  const dz = lz - z;
+  const d = Math.hypot(dx, dy, dz) + 1e-5;
+  const facing = (nx[i] * dx + ny[i] * dy + nz[i] * dz) / d;
+  let light = clamp01((facing + 0.2) / 1.2) / (1 + (d / reach) ** 2);
+  if (light < 0.004) return 0;
+  for (let b = 0; b < balls.length && light > 0.004; b += 5) {
+    if (balls[b + 4] === me) continue;
+    const d2 = segD2(balls[b], balls[b + 1], balls[b + 2], x, y, z, lx, ly, lz);
+    if (segT < 0.02 || segT > 0.98) continue;
+    const r = balls[b + 3];
+    light *= smooth(r * 0.55, r * 1.05, Math.sqrt(d2));
+  }
+  for (let b = 0; b < discs.length && light > 0.004; b += 6) {
+    if (discs[b + 5] === me) continue;
+    const cz = discs[b + 2];
+    if ((z - cz) * (lz - cz) >= 0) continue;
+    const u = (cz - z) / (lz - z);
+    const qx = (x + dx * u - discs[b]) / discs[b + 3];
+    const qy = (y + dy * u - discs[b + 1]) / discs[b + 4];
+    light *= smooth(0.65, 1.15, qx * qx + qy * qy);
+  }
+  return light;
+}
+
 /**
  * Colored shadows: red, green and blue lamps float round the yard like stage lights, each
  * circling an object for a while. Everything is lit on the side that faces a lamp (a tree's
@@ -3581,12 +3681,7 @@ const ripples: Factory = (_n, rand) => {
 const shadows: Factory = (_n, rand) => {
   let sp: Space | null = null;
   let parts: Parts;
-  let nx = new Float32Array(0);
-  let ny = new Float32Array(0);
-  let nz = new Float32Array(0);
-  /** Round occluders (x, y, z, radius, object) and flat ones (an ellipse facing the street). */
-  let balls: number[] = [];
-  let discs: number[] = [];
+  let faces: Faces;
   let minZ = 0;
   let homes: number[] = [];
   const lamps = Array.from({ length: 5 }, (_, k) => ({ from: 0, to: 0, since: -10, ph: rand() * 6.28, rate: (0.45 + 0.35 * rand()) * (k % 2 ? -1 : 1), next: 0 }));
@@ -3595,46 +3690,9 @@ const shadows: Factory = (_n, rand) => {
     sp = space;
     parts = partsOf(space);
     const n = space.x.length;
-    nx = new Float32Array(n);
-    ny = new Float32Array(n);
-    nz = new Float32Array(n);
-    balls = [];
-    discs = [];
+    faces = facesOf(space, parts);
     minZ = Infinity;
     for (let i = 0; i < n; i++) minZ = Math.min(minZ, space.z[i]);
-    parts.list.forEach((p, pi) => {
-      const big = Math.max(p.rx, p.ry, p.rz, 1e-4);
-      const flatZ = p.rz < 0.25 * big;
-      for (const i of p.leds) {
-        // The way each LED faces: off a round object's middle, or toward the street.
-        let a = 0;
-        let b = 0;
-        let c = 1;
-        if (!flatZ) {
-          const m = 0.2 * big;
-          a = (space.x[i] - p.cx) / Math.max(p.rx, m) ** 2;
-          b = (space.y[i] - p.cy) / Math.max(p.ry, m) ** 2;
-          c = (space.z[i] - p.cz) / Math.max(p.rz, m) ** 2;
-          const l = Math.hypot(a, b, c) || 1;
-          [a, b, c] = [a / l, b / l, c / l];
-        }
-        nx[i] = a;
-        ny[i] = b;
-        nz[i] = c;
-      }
-      if (p.kind === 'roof' || p.kind === 'line') return;
-      if (!flatZ) {
-        // A chain of balls up the object, as wide as its LEDs at each height.
-        const bands = 4;
-        for (let s = 0; s < bands; s++) {
-          const lo = p.cy - p.ry + (2 * p.ry * s) / bands;
-          const hi = lo + (2 * p.ry) / bands;
-          let r = 0;
-          for (const i of p.leds) if (space.y[i] >= lo - 1e-6 && space.y[i] <= hi + 1e-6) r = Math.max(r, Math.hypot(space.x[i] - p.cx, space.z[i] - p.cz));
-          if (r > 0.01) balls.push(p.cx, (lo + hi) / 2, p.cz, Math.max(r, (hi - lo) / 2) * 0.9, pi);
-        }
-      } else if (p.rx > 0.02 && p.ry > 0.02) discs.push(p.cx, p.cy, p.cz, p.rx, p.ry, pi);
-    });
     // Lamps prefer objects with a round to light and a shadow to throw.
     const round = parts.list.map((p, i) => [p, i] as const).filter(([p]) => p.rz >= 0.25 * Math.max(p.rx, p.ry, p.rz));
     homes = (round.length ? round : parts.list.map((p, i) => [p, i] as const)).map(([, i]) => i);
@@ -3690,40 +3748,11 @@ const shadows: Factory = (_n, rand) => {
       lc.push(stopAt(pal, k));
     }
     const { of } = parts;
-    for (let i = 0; i < n; i++) {
-      const x = space.x[i];
-      const y = space.y[i];
-      const z = space.z[i];
-      const me = of[i];
-      const j = i * 3;
+    for (let i = 0; i < n; i++)
       for (let k = 0; k < K; k++) {
-        const dx = lx[k] - x;
-        const dy = ly[k] - y;
-        const dz = lz[k] - z;
-        const d = Math.hypot(dx, dy, dz) + 1e-5;
-        const facing = (nx[i] * dx + ny[i] * dy + nz[i] * dz) / d;
-        let light = clamp01((facing + 0.2) / 1.2) / (1 + (d / reach) ** 2);
-        if (light < 0.004) continue;
-        // Shadows: soft-edged, from every other object in the way.
-        for (let b = 0; b < balls.length && light > 0.004; b += 5) {
-          if (balls[b + 4] === me) continue;
-          const d2 = segD2(balls[b], balls[b + 1], balls[b + 2], x, y, z, lx[k], ly[k], lz[k]);
-          if (segT < 0.02 || segT > 0.98) continue;
-          const r = balls[b + 3];
-          light *= smooth(r * 0.55, r * 1.05, Math.sqrt(d2));
-        }
-        for (let b = 0; b < discs.length && light > 0.004; b += 6) {
-          if (discs[b + 5] === me) continue;
-          const cz = discs[b + 2];
-          if ((z - cz) * (lz[k] - cz) >= 0) continue;
-          const u = (cz - z) / (lz[k] - z);
-          const qx = (x + dx * u - discs[b]) / discs[b + 3];
-          const qy = (y + dy * u - discs[b + 1]) / discs[b + 4];
-          light *= smooth(0.65, 1.15, qx * qx + qy * qy);
-        }
-        addRgb(out, j, lc[k], light * 1.6);
+        const light = lightOn(space, of, faces, i, lx[k], ly[k], lz[k], reach);
+        if (light > 0) addRgb(out, i * 3, lc[k], light * 1.6);
       }
-    }
     // The lamps themselves, where they float through the lights.
     for (let k = 0; k < K; k++) glow3(out, space, lx[k], ly[k], lz[k], 0.02, mix(lc[k], WHITE, 0.45), 1.3);
   };
@@ -4979,6 +5008,458 @@ const lighthouse: Factory = (_n, rand) => {
   };
 };
 
+/**
+ * New Year's Eve: a fireworks show that uses the yard's objects as its launch pads, its screen
+ * and its set pieces. It runs in a loop, always the same length, so a scene started 30 seconds
+ * before midnight (at normal speed) strikes midnight on time:
+ *
+ *   0 s   Rockets climb a tree or a bush, fly off its top and burst next to another object, in
+ *         depth as well as across: a burst is a sphere, a ring, a willow or a crackle in space.
+ *         Its flash lights the sides of the objects that face it, and they throw shadows. What it
+ *         hits answers in its own way: a tree erupts, a bush goes off from its middle, a sunrise
+ *         or a shape of your own spins as a pinwheel, sparks race both ways along a line from the
+ *         spot closest to the burst, and a bulb glows. The lights keep embers that glitter as
+ *         they cool.
+ *   20 s  The countdown: a glittering ball drops down the tallest object, and with every second
+ *         another tenth of the yard comes on, closing in on it. Then the yard holds its breath.
+ *   30 s  Midnight: a wave of light rolls out from the ball and sets off every object it
+ *         reaches, then the finale: volleys, fans from side to side, and everything at once.
+ *   40 s  Gold rain falls through the yard and fades.
+ */
+const newyear: Factory = (_n, rand) => {
+  const COUNT_AT = 20;
+  const MIDNIGHT = 30;
+  const FINALE_END = 40;
+  const LOOP = 48;
+  /** How long an object's answer lasts. */
+  const ANSWER = 2.6;
+  /** How fast midnight's wave rolls out (the yard is 1 across). */
+  const WAVE = 0.8;
+  const GOLD: Rgb = [1, 0.5, 0.08];
+  const CHAMPAGNE: Rgb = [1, 0.74, 0.38];
+  const EMBER: Rgb = [1, 0.34, 0.06];
+  type Kind = 'peony' | 'ring' | 'willow' | 'crackle';
+  interface Shell {
+    /** Where it starts, the top of the object it climbs, and where it bursts. */
+    from: number[];
+    top: number[];
+    x: number;
+    y: number;
+    z: number;
+    pad: number;
+    /** Below 0: it waits for its turn. */
+    age: number;
+    rise: number;
+    life: number;
+    R: number;
+    kind: Kind;
+    c1: Rgb;
+    c2: Rgb;
+    seed: number;
+    /** A ring's axis. */
+    axis: number[];
+    /** From when it bursts: how much of its flash each LED gets. */
+    cast: Float32Array | null;
+  }
+  interface Answer {
+    at: number;
+    /** The LED the burst was closest to. */
+    led: number;
+    c1: Rgb;
+    c2: Rgb;
+  }
+
+  let sp: Space | null = null;
+  let parts: Parts;
+  let faces: Faces;
+  let slots: Slot[] = [];
+  /** Slots from left to right, and the objects rockets start from. */
+  let across: Slot[] = [];
+  let pads: number[] = [];
+  /** The object the ball drops down. */
+  let hero = 0;
+  /** For each LED: how high it is on its object, the angle round it, how far from its middle, and how far along its string. */
+  let high = new Float32Array(0);
+  let angle = new Float32Array(0);
+  let rho = new Float32Array(0);
+  let arc = new Float32Array(0);
+  /** For each LED: the second of the countdown it comes on, and how far it is from the ball. */
+  let level = new Uint8Array(0);
+  let away = new Float32Array(0);
+  /** The embers: what bursts left on the lights. */
+  let embers = new Float32Array(0);
+  let answers: (Answer | null)[] = [];
+  let shells: Shell[] = [];
+  let due = 0;
+  let last = -1;
+  let lastSlot = -1;
+
+  const setup = (space: Space) => {
+    sp = space;
+    parts = partsOf(space);
+    faces = facesOf(space, parts);
+    const { list } = parts;
+    const n = space.x.length;
+    slots = slotsOf(space, Math.max(10, list.length + 6));
+    across = [...slots].sort((a, b) => a.cx - b.cx);
+    const standing = list.map((_, p) => p).filter((p) => list[p].leds.length && !isLineKind(list[p].kind) && list[p].kind !== 'bulb');
+    pads = standing.length ? standing : list.map((_, p) => p).filter((p) => list[p].leds.length);
+    hero = pads.reduce((a, b) => (list[b].ry > list[a].ry + 1e-4 ? b : a), pads[0] ?? 0);
+    high = new Float32Array(n);
+    angle = new Float32Array(n);
+    rho = new Float32Array(n);
+    arc = new Float32Array(n);
+    for (const p of list) {
+      const round = p.rz >= 0.25 * Math.max(p.rx, p.ry, p.rz);
+      const m = 0.2 * Math.max(p.rx, p.ry, p.rz, 1e-4);
+      const base = p.cy - p.ry;
+      const a = arcOf(space, p.leds);
+      p.leds.forEach((i, j) => {
+        high[i] = p.ry > 1e-4 ? (space.y[i] - base) / (2 * p.ry) : 0.5;
+        // Round a trunk seen from above; round the middle of a flat shape (a sunrise: of its base).
+        angle[i] = round ? Math.atan2(space.x[i] - p.cx, space.z[i] - p.cz) : Math.atan2(space.y[i] - (p.kind === 'semicircle' ? base : p.cy), space.x[i] - p.cx);
+        rho[i] = Math.hypot((space.x[i] - p.cx) / Math.max(p.rx, m), (space.y[i] - p.cy) / Math.max(p.ry, m), (space.z[i] - p.cz) / Math.max(p.rz, m)) / 1.2;
+        arc[i] = a[j];
+      });
+    }
+    // The countdown closes in on the ball: the furthest tenth of the yard comes on first. Whole
+    // objects and stretches of roof when there are enough of them, else LED by LED.
+    const h = list[hero];
+    away = new Float32Array(n);
+    for (let i = 0; i < n; i++) away[i] = h ? Math.hypot(space.x[i] - h.cx, space.y[i] - h.cy, space.z[i] - h.cz) : 0;
+    level = new Uint8Array(n);
+    const groups: ArrayLike<number>[] = slots.length >= 10 ? slots.filter((s) => s.part !== hero).map((s) => s.leds) : Array.from({ length: n }, (_, i) => [i]);
+    const reach = (g: ArrayLike<number>) => away[g[g.length >> 1]];
+    groups.sort((a, b) => reach(b) - reach(a));
+    groups.forEach((g, k) => {
+      for (let j = 0; j < g.length; j++) level[g[j]] = Math.floor((10 * k) / groups.length);
+    });
+    if (embers.length !== n * 3) embers = new Float32Array(n * 3);
+    shells = [];
+    answers = list.map(() => null);
+  };
+
+  /** Sends a rocket up from an object near the slot's side of the yard, to burst by the slot. */
+  const launch = (s: Slot, size: number, pal: Pal, wait = 0, kind?: Kind) => {
+    if (shells.length >= 22 || !pads.length) return;
+    const { list } = parts;
+    // Any object can be the launch pad; the ones close by more often.
+    const pad = pads[pickWeighted(pads.map((p) => 1 / (0.15 + Math.abs(list[p].cx - s.cx))), rand())] ?? pads[0];
+    const p = list[pad];
+    const R = (0.15 + 0.13 * rand()) * size ** 0.8;
+    // Next to the slot, not in it: a little above, and in front of or behind it.
+    const a = rand() * 2 * Math.PI;
+    const off = R * (0.25 + 0.4 * rand());
+    const k = kind ?? (['peony', 'peony', 'ring', 'willow', 'crackle'] as const)[Math.floor(rand() * 5)];
+    const c1 = k === 'willow' ? GOLD : pal.pick(rand);
+    const u = rand() * 2 - 1;
+    const w = rand() * 2 * Math.PI;
+    const v = Math.sqrt(1 - u * u);
+    shells.push({
+      from: [p.cx, p.cy - p.ry, p.cz],
+      top: [p.cx, p.cy + p.ry, p.cz],
+      x: s.cx + off * Math.cos(a) * 0.8,
+      y: s.cy + off * 0.6,
+      z: s.cz + off * Math.sin(a),
+      pad,
+      age: -wait,
+      rise: 0.6 + 0.35 * rand(),
+      life: k === 'willow' ? 3 + rand() : 1.5 + 0.9 * rand(),
+      R: k === 'willow' ? R * 1.25 : R,
+      kind: k,
+      c1,
+      c2: rand() < 0.5 ? pal.pick(rand) : c1,
+      seed: Math.floor(rand() * 1000),
+      axis: [v * Math.cos(w), u, v * Math.sin(w)],
+      cast: null
+    });
+  };
+
+  /** A slot to burst by: not the last one again. */
+  const aim = (): Slot => {
+    let k = Math.floor(rand() * slots.length);
+    if (k === lastSlot) k = (k + 1) % slots.length;
+    lastSlot = k;
+    return slots[k];
+  };
+
+  /** The burst: its flash on every LED, and the objects it hits answer. */
+  const burst = (sh: Shell, t: number, space: Space, size: number) => {
+    const { list, of } = parts;
+    const n = space.x.length;
+    const cast = new Float32Array(n);
+    const near = new Float32Array(list.length).fill(Infinity);
+    const led = new Int32Array(list.length);
+    for (let i = 0; i < n; i++) {
+      cast[i] = lightOn(space, of, faces, i, sh.x, sh.y, sh.z, 0.09 + 0.09 * size);
+      const d = Math.hypot(space.x[i] - sh.x, space.y[i] - sh.y, space.z[i] - sh.z);
+      const p = of[i];
+      if (d < near[p]) [near[p], led[p]] = [d, i];
+    }
+    sh.cast = cast;
+    const hit = list.map((_, p) => p).filter((p) => near[p] < sh.R * 1.1 && !(answers[p] && t < answers[p]!.at + ANSWER * 0.7));
+    hit.sort((a, b) => near[a] - near[b]);
+    for (const p of hit.slice(0, 2)) answers[p] = { at: t + near[p] * 1.2, led: led[p], c1: sh.c1, c2: sh.c2 };
+  };
+
+  /** What an object does `tau` seconds after a burst set it off. */
+  const answer = (out: Float32Array, p: Part, a: Answer, tau: number, space: Space, tick: number) => {
+    const env = smooth(0, 0.08, tau) * (1 - smooth(ANSWER - 1, ANSWER, tau));
+    if (env <= 0) return;
+    if (isLineKind(p.kind)) {
+      // Sparks race both ways from the spot closest to the burst.
+      const head = tau * 0.5;
+      const wide = Math.max(1.6 * space.pitch, 0.01);
+      for (const i of p.leds) {
+        const s = Math.abs(arc[i] - arc[a.led]);
+        const front = Math.exp(-(((s - head) / wide) ** 2));
+        if (s < head) addRgb(out, i * 3, a.c1, env * (1 * Math.exp(-(head - s) / 0.1) + (hash01(i, tick) > 0.9 ? 0.5 * Math.exp(-(head - s) / 0.4) : 0)));
+        if (front > 0.01) addRgb(out, i * 3, WHITE, 1.2 * env * front);
+      }
+      return;
+    }
+    if (p.kind === 'bulb') {
+      for (const i of p.leds) addRgb(out, i * 3, a.c1, 1.1 * env * Math.exp(-tau / 0.8));
+      return;
+    }
+    if (p.kind === 'semicircle' || p.kind === 'custom') {
+      // A pinwheel that spins up, then slows as it burns out.
+      const turn = 7 * tau - 0.9 * tau * tau;
+      for (const i of p.leds) {
+        const ray = (0.5 + 0.5 * Math.cos(angle[i] * 5 - turn * 2 + rho[i] * 2)) ** 3;
+        addRgb(out, i * 3, mix(a.c1, a.c2, clamp01(rho[i])), env * (0.08 + 1.05 * ray));
+        if (hash01(i, tick) > 0.93) addRgb(out, i * 3, WHITE, 0.8 * env * ray);
+      }
+      return;
+    }
+    if (p.kind === 'tree') {
+      // It erupts: a front shoots up, spirals of sparks chase it, and the tip lights as a star.
+      const front = 1.12 * (1 - Math.exp(-tau * 2.6));
+      for (const i of p.leds) {
+        const h = high[i];
+        if (h > front + 0.12) continue;
+        const swirl = (0.5 + 0.5 * Math.sin(angle[i] * 2 + h * 13 - tau * 11)) ** 2;
+        const below = h < front ? 0.1 + 0.75 * swirl : 0;
+        addRgb(out, i * 3, mix(GOLD, a.c1, clamp01(h * 1.3)), env * below);
+        addRgb(out, i * 3, CHAMPAGNE, env * (1.2 * Math.exp(-(((h - front) / 0.06) ** 2)) * Math.exp(-tau / 0.9) + (h < front && hash01(i, tick) > 0.92 ? 0.9 : 0)));
+        if (h > 0.88 && tau > 0.6) addRgb(out, i * 3, WHITE, 1.3 * env * Math.exp(-(tau - 0.6) / 0.5));
+      }
+      return;
+    }
+    // A bush goes off from its middle: two shells out through it, then it crackles.
+    for (const i of p.leds) {
+      let k = 0;
+      for (const at of [0, 0.45]) if (tau > at) k += Math.exp(-(((rho[i] - (tau - at) * 1.5) / 0.24) ** 2)) * Math.exp(-(tau - at) / 0.9);
+      addRgb(out, i * 3, mix(a.c1, a.c2, clamp01(rho[i])), env * (1.2 * k + 0.12));
+      if (tau > 0.5 && hash01(i, tick) > 0.9) addRgb(out, i * 3, CHAMPAGNE, 1.1 * env);
+    }
+  };
+
+  return (out, { t, dt, intensity, size, pal, space }) => {
+    if (space !== sp) setup(space);
+    const { list, of } = parts;
+    const n = space.x.length;
+    if (!n || !slots.length) return;
+    const c = t % LOOP;
+    if (c < last) due = 0;
+    const passed = (at: number) => last < at && c >= at && c < at + 1;
+    const everyone = (order: (p: Part) => number, k0: number) =>
+      list.forEach((p, pi) => {
+        if (p.leds.length) answers[pi] = { at: t + order(p), led: p.leds[p.leds.length >> 1], c1: stopAt(pal, pi + k0), c2: stopAt(pal, pi + k0 + 2) };
+      });
+
+    // The program: when rockets go up.
+    if (c < COUNT_AT - 1.8 || (c >= MIDNIGHT + 0.8 && c < FINALE_END - 1)) {
+      const finale = c >= MIDNIGHT;
+      due -= dt * (finale ? 1.1 + 1.5 * intensity : (0.4 + 0.75 * intensity) * (0.75 + c / 45));
+      while (due <= 0) {
+        due += 0.6 + 0.8 * rand();
+        const s = aim();
+        launch(s, size, pal);
+        // Now and then a pair, one on either side of the yard.
+        if (rand() < (finale ? 0.35 : 0.2)) {
+          const twin = slots.reduce((a, b) => (Math.abs(b.cx + s.cx) < Math.abs(a.cx + s.cx) ? b : a));
+          if (twin !== s) launch(twin, size, pal);
+        }
+      }
+    }
+    // Midnight, and in the finale fans from side to side and everything at once.
+    if (passed(MIDNIGHT)) {
+      const h = list[hero];
+      everyone((p) => Math.hypot(p.cx - h.cx, p.cy - h.cy, p.cz - h.cz) / WAVE, 0);
+      due = 0;
+    }
+    [MIDNIGHT + 3, MIDNIGHT + 6].forEach((at, k) => {
+      if (!passed(at)) return;
+      const fan = Math.min(8, across.length);
+      for (let q = 0; q < fan; q++) launch(across[Math.floor(((q + 0.5) * across.length) / fan)], size, pal, 0.14 * (k ? fan - 1 - q : q), 'peony');
+    });
+    if (passed(FINALE_END - 2)) everyone((p) => (0.5 + p.cx) * 0.8, 1);
+    if (passed(FINALE_END - 1)) for (let q = 0; q < 3; q++) launch(across[Math.floor(((q + 0.5) * across.length) / 3)], size * 1.3, pal, q * 0.15, 'willow');
+    last = c;
+
+    const tick = Math.floor(t * 16);
+    const keep = Math.exp(-dt * 2.4);
+    for (let i = 0; i < embers.length; i++) embers[i] *= keep;
+
+    // Each flash is softer the more shells are up, so the finale glows and does not strobe.
+    const up = shells.reduce((k, s) => k + (s.age > s.rise ? 1 : 0), 0);
+    const flash = 1 / (1 + 0.25 * Math.max(0, up - 2));
+    for (let q = shells.length - 1; q >= 0; q--) {
+      const sh = shells[q];
+      sh.age += dt;
+      if (sh.age < 0) continue;
+      if (sh.age < sh.rise) {
+        // Up the object it starts from, then off its top and over to where it bursts.
+        const u = 1 - (1 - sh.age / sh.rise) ** 1.7;
+        const L1 = Math.hypot(sh.top[0] - sh.from[0], sh.top[1] - sh.from[1], sh.top[2] - sh.from[2]);
+        const L2 = Math.hypot(sh.x - sh.top[0], sh.y - sh.top[1], sh.z - sh.top[2]);
+        const cut = L1 / (L1 + L2 + 1e-6);
+        if (u < cut) {
+          const h = u / cut;
+          for (const i of list[sh.pad].leds) {
+            const d = high[i] - h;
+            const k = Math.exp(-((d / (d < 0 ? 0.16 : 0.05)) ** 2)) * (0.45 + 0.55 * Math.cos(angle[i] - h * 14));
+            if (k > 0.01) addRgb(out, i * 3, CHAMPAGNE, 1.1 * k);
+          }
+        } else {
+          const v = (u - cut) / (1 - cut);
+          const at = (k: number, to: number) => sh.top[k] + (to - sh.top[k]) * v;
+          const lift = Math.sin(Math.PI * v) * 0.25 * L2;
+          glow3(out, space, at(0, sh.x), at(1, sh.y) + lift, at(2, sh.z), Math.max(space.pitch * 1.6, 0.014), CHAMPAGNE, 1.2);
+        }
+        continue;
+      }
+      if (!sh.cast) burst(sh, t, space, size);
+      const a = sh.age - sh.rise;
+      const u = a / sh.life;
+      if (u >= 1) {
+        shells.splice(q, 1);
+        continue;
+      }
+      const willow = sh.kind === 'willow';
+      const rad = sh.R * (1 - Math.exp(-a * (willow ? 2.2 : 3.6)));
+      // The sparks slow down and sink; a willow's hang and trail.
+      const cy = sh.y - (willow ? 0.035 : 0.06) * a * a;
+      const w = Math.max(space.pitch * 1.8, 0.02 + 0.022 * size) * (1 + 0.8 * u);
+      const bright = (1 - u) ** 1.6 * 1.9;
+      const hot = 0.85 * (1 - smooth(0, 0.09, u));
+      const cool = smooth(0.5, 1, u);
+      const light = flash * 0.95 * smooth(0, 0.05, a) * Math.exp(-a / 0.28);
+      const glare = mix(sh.c1, WHITE, 0.12);
+      const edge = rad + 3 * w;
+      for (let i = 0; i < n; i++) {
+        const j = i * 3;
+        if (light > 0.01 && sh.cast![i] > 0.01) addRgb(out, j, glare, light * sh.cast![i]);
+        const dx = space.x[i] - sh.x;
+        const dy = space.y[i] - cy;
+        const dz = space.z[i] - sh.z;
+        if (dx > edge || dx < -edge || dy > edge || dy < -edge || dz > edge || dz < -edge) continue;
+        const d = Math.hypot(dx, dy, dz);
+        if (d > edge) continue;
+        const front = Math.exp(-(((d - rad) / w) ** 2));
+        const inside = d < rad ? 1 : 0;
+        const spark = hash01(i + sh.seed, tick);
+        let v = front;
+        let own = hash01(i, sh.seed) < 0.6 ? sh.c1 : sh.c2;
+        if (sh.kind === 'ring') {
+          // A tilted ring round a small ball.
+          const h = (dx * sh.axis[0] + dy * sh.axis[1] + dz * sh.axis[2]) / (1.6 * w);
+          const ball = Math.exp(-(((d - rad * 0.4) / w) ** 2));
+          v = front * Math.exp(-h * h) * 1.3 + ball * 0.8;
+          own = ball > front ? sh.c2 : sh.c1;
+        } else if (willow) v = front * 0.7 + inside * (0.12 + (spark > 0.8 ? 0.7 : 0)) * (d / (rad + 1e-4));
+        else if (sh.kind === 'crackle') v = front * (1 - cool) + (u > 0.3 && spark > 0.86 ? inside * 1.3 : 0);
+        else v = front + 0.6 * Math.exp(-(((d - rad * 0.45) / w) ** 2));
+        v *= bright;
+        if (v < 0.004) continue;
+        const white = Math.max(hot, sh.kind === 'crackle' && u > 0.3 ? 0.6 : 0);
+        const col = mix(mix(own, EMBER, cool * 0.8), WHITE, white);
+        addRgb(out, j, col, v);
+        // What it touches keeps glowing for a while.
+        for (let k = 0; k < 3; k++) embers[j + k] = Math.max(embers[j + k], Math.min(1, v) * 0.34 * own[k]);
+      }
+    }
+
+    // Every object that was set off.
+    list.forEach((p, pi) => {
+      const a = answers[pi];
+      if (!a || t < a.at) return;
+      if (t - a.at > ANSWER) answers[pi] = null;
+      else answer(out, p, a, t - a.at, space, tick);
+    });
+
+    // The embers glitter as they cool.
+    for (let i = 0; i < n; i++) {
+      const j = i * 3;
+      if (embers[j] + embers[j + 1] + embers[j + 2] < 0.01) continue;
+      const g = 0.35 + 2 * hash01(i, tick) ** 6;
+      out[j] += embers[j] * g;
+      out[j + 1] += embers[j + 1] * g;
+      out[j + 2] += embers[j + 2] * g;
+    }
+
+    // Bursts of different colors on the same light add up to white: take most of the white out, so
+    // the strongest colors win. More in the finale, where the most overlap.
+    const vivid = c >= MIDNIGHT ? 0.8 : 0.4;
+    for (let j = 0; j < out.length; j += 3) {
+      const w = vivid * Math.min(out[j], out[j + 1], out[j + 2]);
+      for (let k = 0; k < 3; k++) out[j + k] -= w;
+    }
+
+    if (c >= COUNT_AT && c < MIDNIGHT) {
+      const k = Math.min(9, Math.floor(c - COUNT_AT));
+      const f = c - COUNT_AT - k;
+      // After "one", the yard goes dark for a moment.
+      const hush = k === 9 ? 1 - smooth(0.55, 0.75, f) : 1;
+      const beat = Math.exp(-f * 4);
+      const ball = 1 - (c - COUNT_AT) / 9.6;
+      const alone = list.length === 1;
+      for (let i = 0; i < n; i++) {
+        const j = i * 3;
+        if (of[i] === hero) {
+          const d = (high[i] - ball) / 0.11;
+          const on = list[hero].ry > 0.01 ? Math.exp(-d * d) : 0.6;
+          addRgb(out, j, mix(CHAMPAGNE, WHITE, 0.4), hush * on * (0.7 + 0.9 * hash01(i, tick) ** 3));
+          // A glittering trail where the ball has been.
+          if (!alone && high[i] > ball) addRgb(out, j, GOLD, hush * (0.08 + 0.1 * beat + 0.6 * hash01(i, tick) ** 12));
+          if (!alone) continue;
+        }
+        if (level[i] > k) continue;
+        const age = k - level[i] + f;
+        const settle = smooth(0, 0.8, age);
+        addRgb(out, j, mix(stopAt(pal, level[i]), GOLD, settle * 0.75), hush * (0.16 + (0.22 + 0.03 * k) * beat + 0.7 * Math.exp(-age / 0.35)));
+        if (age < 0.6) addRgb(out, j, WHITE, hush * 0.7 * Math.exp(-age / 0.1));
+      }
+    } else if (c >= MIDNIGHT && c < MIDNIGHT + 6) {
+      const tau = c - MIDNIGHT;
+      for (let i = 0; i < n; i++) {
+        const behind = tau - away[i] / WAVE;
+        if (behind < -0.15) continue;
+        const front = Math.exp(-((behind / 0.09) ** 2));
+        const glow = behind > 0 ? Math.exp(-behind / 0.9) * 0.45 + Math.exp(-behind / 2) * 1.1 * hash01(i, tick) ** 8 : 0;
+        addRgb(out, i * 3, WHITE, 1.2 * front);
+        addRgb(out, i * 3, CHAMPAGNE, glow);
+      }
+    }
+    // The last of it: gold rain, down through every object.
+    const rain = smooth(FINALE_END - 0.5, FINALE_END + 1, c) * (1 - smooth(LOOP - 3.5, LOOP - 0.8, c));
+    if (rain > 0)
+      for (let i = 0; i < n; i++) {
+        const drop = fract(space.y[i] * 2.6 + t * 0.42 + hash01(Math.floor(space.x[i] * 60), 3));
+        const g = Math.exp(-drop * 4.5) * (0.35 + 0.9 * hash01(i, tick) ** 3) + 0.05;
+        addRgb(out, i * 3, mix(GOLD, CHAMPAGNE, Math.exp(-drop * 9)), rain * g);
+      }
+    // Where bursts overlap, the light adds up past full: keep its color instead of clipping to white.
+    for (let j = 0; j < out.length; j += 3) {
+      const m = Math.max(out[j], out[j + 1], out[j + 2]);
+      if (m <= 1) continue;
+      const w = Math.min(0.15, (m - 1) * 0.04);
+      for (let k = 0; k < 3; k++) out[j + k] = (out[j + k] / m) * (1 - w) + w;
+    }
+  };
+};
+
 const FACTORIES: Record<EffectId, Factory> = {
   solid,
   gradient,
@@ -5034,7 +5515,8 @@ const FACTORIES: Record<EffectId, Factory> = {
   wheel,
   clockwork,
   talent,
-  lighthouse
+  lighthouse,
+  newyear
 };
 
 /** One running effect on `n` LEDs: along a string (1-D), or at the places in `space` (3-D). */
